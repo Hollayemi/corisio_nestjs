@@ -30,7 +30,7 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
     const user = this.config.get<string>("ZOHO_SMTP_USER");
     const pass = this.config.get<string>("ZOHO_SMTP_PASS");
     const from = this.config.get<string>("ZOHO_FROM");
-    const name = this.config.get<string>("ZOHO_FROM_NAME") ?? "Luxol Market";
+    const name = this.config.get<string>("ZOHO_FROM_NAME") ?? "Corisio";
 
     this.fromAddress = from ?? user ?? "";
     this.fromName = name;
@@ -101,8 +101,7 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
       return { ok: true, providerRef: info.messageId };
     } catch (err: any) {
       this.logger.error(`Zoho send failed: ${err?.message}`);
-      return {ok:true}
-      // return { ok: false, error: err?.message ?? "Email send failed" };
+      return { ok: false, error: err?.message ?? "Email send failed" };
     }
   }
 

@@ -66,6 +66,7 @@ export function serializeOrderSummary(o: {
   placedAt: Date;
   status: string;
   deliveryType: string;
+  orderNumber: string,
   items: { quantity: number; lineTotal: Prisma.Decimal }[];
   subtotal: Prisma.Decimal;
 }) {
@@ -76,6 +77,7 @@ export function serializeOrderSummary(o: {
     status: toFrontendStatus(o.status),
     deliveryType: o.deliveryType,
     itemsCount,
+    orderNumber: o.orderNumber,
     itemsTotal: Number(o.subtotal),
   };
 }

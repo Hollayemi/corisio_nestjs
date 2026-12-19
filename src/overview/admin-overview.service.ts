@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { OrderStatus } from "../generated/prisma/client.js";
 import { AdminOrderPeriod } from "../orders/dto/list-admin-orders.dto.js";
 import { GetTopProductsDto } from "./dto/get-top-products.dto.js";
 import {
@@ -8,9 +9,13 @@ import {
   toDateKey,
 } from "../common/utils/period.util.js";
 import { DatabaseService } from "../database/database.service.js";
+import { Prisma } from "../generated/prisma/client.js";
 
 /** Multiplier for "running low" band — anything below this is running low. */
 const RUNNING_LOW_MULTIPLIER = 2;
+
+/** Days covered by the sales trend chart. */
+const SALES_TREND_DAYS = 30;
 
 @Injectable()
 export class AdminOverviewService {
@@ -18,7 +23,10 @@ export class AdminOverviewService {
 
   // ─── GET /admin/overview ────────────────────────────────────
 
-  async summary() {
+  async summary(
+    storeId: string,
+    period: AdminOrderPeriod = "this_month" as AdminOrderPeriod,
+  ) {
     const week = currentWeekRange();
     const lastWeek = previousWeekRange();
     const thisMonth = periodRange("this_month" as AdminOrderPeriod);
@@ -34,53 +42,57 @@ export class AdminOverviewService {
       totalSalesLast,
       activeCustomersThis,
       activeCustomersLast,
-      activeMemberships,
-      membershipStats,
       inventoryStats,
       attention,
+      salesTrend,
+      ordersByStatus,
     ] = await Promise.all([
-      this.weekBarData(week.start),
+      this.weekBarData(storeId, week.start),
       this.db.order.count({
-        where: { placedAt: { gte: week.start, lte: week.end } },
-      }),
-      this.db.order.count({
-        where: { placedAt: { gte: lastWeek.start, lte: lastWeek.end } },
-      }),
-
-      this.db.order.count({
-        where: { status: "DELIVERED", placedAt: thisMonth },
-      }),
-      this.db.order.count({
-        where: { status: "DELIVERED", placedAt: lastMonth },
-      }),
-
-      this.db.order.aggregate({
-        where: { status: "DELIVERED", placedAt: thisMonth },
-        _sum: { total: true },
-      }),
-      this.db.order.aggregate({
-        where: { status: "DELIVERED", placedAt: lastMonth },
-        _sum: { total: true },
-      }),
-
-      this.db.user.count({
         where: {
-          role: "CUSTOMER",
-          orders: {
-            some: {
-              placedAt: { gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000) },
-            },
-          },
+          storeId,
+          placedAt: { gte: week.start, lte: week.end },
         },
       }),
-      // Cannot reconstruct "last month's active customers" without history.
-      // Return 0 for the comparison.
+      this.db.order.count({
+        where: {
+          storeId,
+          placedAt: { gte: lastWeek.start, lte: lastWeek.end },
+        },
+      }),
+
+      this.db.order.count({
+        where: { storeId, status: "DELIVERED", placedAt: thisMonth },
+      }),
+      this.db.order.count({
+        where: { storeId, status: "DELIVERED", placedAt: lastMonth },
+      }),
+
+      this.db.order.aggregate({
+        where: { storeId, status: "DELIVERED", placedAt: thisMonth },
+        _sum: { total: true },
+      }),
+      this.db.order.aggregate({
+        where: { storeId, status: "DELIVERED", placedAt: lastMonth },
+        _sum: { total: true },
+      }),
+
+      // Active customers = placed an order in this store in the last 90 days
+      this.db.order.findMany({
+        where: {
+          storeId,
+          placedAt: { gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000) },
+        },
+        select: { userId: true },
+        distinct: ["userId"],
+      }).then((rows) => rows.length),
+      // Historical comparison not available — return 0.
       Promise.resolve(0),
 
-      this.db.subscription.count({ where: { status: "ACTIVE" } }),
-      this.membershipCard(),
-      this.inventoryCard(),
-      this.attentionList(),
+      this.inventoryCard(storeId),
+      this.attentionList(storeId),
+      this.getSalesTrend(storeId, this.periodToDays(period)),
+      this.getOrdersByStatus(storeId),
     ]);
 
     return {
@@ -102,37 +114,21 @@ export class AdminOverviewService {
           value: activeCustomersThis,
           change: activeCustomersThis - activeCustomersLast,
         },
-        activeMemberships: {
-          value: activeMemberships,
-          change: membershipStats.newMembers,
-        },
       },
 
       modules: {
-        meatBox: {
-          activeOrders: 0,
-          preparing: 0,
-          awaitingWeight: 0,
-          nextDeliveryWindow: null,
-        },
-        freezerPlanner: {
-          activeOrders: 0,
-          processing: 0,
-          recurring: 0,
-          nextDeliveryWindow: null,
-        },
-        membership: membershipStats.card,
         inventory: inventoryStats,
       },
 
+      salesTrend,
+      ordersByStatus,
       attention,
     };
   }
 
   // ─── Week bar chart (Mon–Sun) ───────────────────────────────
 
-  private async weekBarData(monday: Date) {
-    const days: Array<{ date: string; orders: number }> = [];
+  private async weekBarData(storeId: string, monday: Date) {
     const dates: Date[] = [];
     for (let i = 0; i < 7; i++) {
       const d = new Date(monday);
@@ -140,94 +136,35 @@ export class AdminOverviewService {
       dates.push(d);
     }
 
+    const end = new Date(dates[6]);
+    end.setHours(23, 59, 59, 999);
+
     const counts = await this.db.order.groupBy({
       by: ["placedAt"],
       _count: { _all: true },
       where: {
-        placedAt: {
-          gte: dates[0],
-          lte: (() => {
-            const end = new Date(dates[6]);
-            end.setHours(23, 59, 59, 999);
-            return end;
-          })(),
-        },
+        storeId,
+        placedAt: { gte: dates[0], lte: end },
       },
     });
 
-    // groupBy on DateTime won't bucket by day — do it in JS
     const byDay = new Map<string, number>();
     for (const c of counts) {
       const key = toDateKey(c.placedAt);
       byDay.set(key, (byDay.get(key) ?? 0) + c._count._all);
     }
 
-    for (const d of dates) {
+    return dates.map((d) => {
       const key = toDateKey(d);
-      days.push({ date: key, orders: byDay.get(key) ?? 0 });
-    }
-
-    return days;
-  }
-
-  // ─── Membership card ────────────────────────────────────────
-
-  private async membershipCard() {
-    const now = new Date();
-    const in7 = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    const thisMonth = periodRange("this_month" as AdminOrderPeriod);
-
-    const [activeMembers, newMembers, renewals, activePlans] =
-      await Promise.all([
-        this.db.subscription.count({ where: { status: "ACTIVE" } }),
-        this.db.subscription.count({
-          where: { status: "ACTIVE", startedAt: thisMonth },
-        }),
-        this.db.subscription.count({
-          where: {
-            status: "ACTIVE",
-            nextBillingAt: { gte: now, lte: in7 },
-          },
-        }),
-        this.db.subscription.findMany({
-          where: { status: "ACTIVE" },
-          include: { plan: { select: { price: true, interval: true } } },
-        }),
-      ]);
-
-    // Expected monthly recurring revenue from active memberships
-    let mrr = 0;
-    for (const s of activePlans) {
-      const p = Number(s.plan.price);
-      switch (s.plan.interval) {
-        case "WEEK":
-          mrr += p * 4.33;
-          break;
-        case "YEAR":
-          mrr += p / 12;
-          break;
-        case "MONTH":
-        default:
-          mrr += p;
-      }
-    }
-
-    return {
-      card: {
-        activeMembers,
-        newMembers,
-        renewals,
-        expectedRecurringRevenue: Math.round(mrr),
-      },
-      newMembers,
-    };
+      return { date: key, orders: byDay.get(key) ?? 0 };
+    });
   }
 
   // ─── Inventory card ─────────────────────────────────────────
 
-  private async inventoryCard() {
+  private async inventoryCard(storeId: string) {
     const products = await this.db.product.findMany({
-      where: { status: "ACTIVE" },
+      where: { storeId, status: "ACTIVE" },
       select: { id: true, stock: true, reorderLevel: true },
     });
 
@@ -249,31 +186,16 @@ export class AdminOverviewService {
     };
   }
 
-  // ─── Needs your attention ───────────────────────────────────
+  // ─── Needs your attention (orders only) ─────────────────────
 
-  private async attentionList(limit = 10) {
-    const items: Array<{
-      id: string;
-      reference: string;
-      customer: { id: string; fullName: string; avatar: string | null; email: string };
-      kind: "SHOP" | "MEAT_BOX" | "FREEZER_PLANNER" | "MEMBERSHIP";
-      amount: number | null;
-      status: "AWAITING_WEIGHT" | "PAYMENT_ISSUE" | "PROCESSING" | "PENDING";
-      createdAt: string;
-      _sortKey: number;
-    }> = [];
-
-    // Orders: pending / processing / failed payment
-    const pendingOrders = await this.db.order.findMany({
+  private async attentionList(storeId: string, limit = 10) {
+    const rows = await this.db.order.findMany({
       where: {
+        storeId,
         OR: [
           { status: "PENDING" },
           { status: "PROCESSING" },
-          {
-            payments: {
-              some: { status: "FAILED" },
-            },
-          },
+          { payments: { some: { status: "FAILED" } } },
         ],
       },
       include: {
@@ -284,16 +206,15 @@ export class AdminOverviewService {
       take: limit * 2,
     });
 
-    for (const o of pendingOrders) {
+    const items = rows.map((o) => {
       const hasFailedPayment = o.payments.some((p) => p.status === "FAILED");
-      const status =
-        hasFailedPayment
-          ? "PAYMENT_ISSUE"
-          : o.status === "PENDING"
-            ? "PENDING"
-            : "PROCESSING";
+      const status: "PAYMENT_ISSUE" | "PENDING" | "PROCESSING" = hasFailedPayment
+        ? "PAYMENT_ISSUE"
+        : o.status === "PENDING"
+          ? "PENDING"
+          : "PROCESSING";
 
-      items.push({
+      return {
         id: o.id,
         reference: `#${o.orderNumber}`,
         customer: {
@@ -302,53 +223,14 @@ export class AdminOverviewService {
           avatar: o.user.image ?? null,
           email: o.user.email,
         },
-        kind: "SHOP",
+        kind: "SHOP" as const,
         amount: Number(o.total),
         status,
         createdAt: o.placedAt.toISOString(),
         _sortKey: hasFailedPayment ? 0 : o.status === "PENDING" ? 1 : 2,
-      });
-    }
-
-    // Memberships: past-due / paused-too-long
-    const attentionSubs = await this.db.subscription.findMany({
-      where: {
-        OR: [
-          { status: "PAUSED" },
-          {
-            status: "ACTIVE",
-            payments: { some: { status: "FAILED" } },
-          },
-        ],
-      },
-      include: {
-        user: { select: { id: true, name: true, image: true, email: true } },
-        plan: { select: { name: true, price: true } },
-      },
-      take: limit,
-      orderBy: { updatedAt: "desc" },
+      };
     });
 
-    for (const s of attentionSubs) {
-      const isFailed = false; // simplification — no per-cycle payment check yet
-      items.push({
-        id: s.id,
-        reference: `${s.plan.name} Subscription`,
-        customer: {
-          id: s.user.id,
-          fullName: s.user.name,
-          avatar: s.user.image ?? null,
-          email: s.user.email,
-        },
-        kind: "MEMBERSHIP",
-        amount: Number(s.plan.price),
-        status: isFailed ? "PAYMENT_ISSUE" : "PROCESSING",
-        createdAt: s.updatedAt.toISOString(),
-        _sortKey: isFailed ? 0 : 3,
-      });
-    }
-
-    // Sort by urgency, then by newest
     items.sort((a, b) => {
       if (a._sortKey !== b._sortKey) return a._sortKey - b._sortKey;
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
@@ -357,27 +239,92 @@ export class AdminOverviewService {
     return items.slice(0, limit).map(({ _sortKey, ...rest }) => rest);
   }
 
-  // ─── GET /admin/overview/top-products ──────────────────────
+  // ─── Sales trend (last N days, zero-filled) ─────────────────
 
-  async topProducts(dto: GetTopProductsDto) {
+  private async getSalesTrend(storeId: string, days: number) {
+    const rows = await this.db.$queryRaw<
+      Array<{ date: Date; sales: number; orders: number }>
+    >(Prisma.sql`
+      WITH bounds AS (
+        SELECT
+          date_trunc('day', now() - (${days - 1}::int || ' days')::interval) AS start_day,
+          date_trunc('day', now()) AS end_day
+      ),
+      series AS (
+        SELECT generate_series(
+          (SELECT start_day FROM bounds),
+          (SELECT end_day FROM bounds),
+          interval '1 day'
+        ) AS day
+      )
+      SELECT
+        series.day::date AS date,
+        COALESCE(SUM(
+          CASE WHEN p.status = 'SUCCESS' THEN o.total ELSE 0 END
+        ), 0)::float AS sales,
+        COUNT(DISTINCT o.id)::int AS orders
+      FROM series
+      LEFT JOIN "Order" o
+        ON o."storeId" = ${storeId}
+       AND o."placedAt" >= series.day
+       AND o."placedAt" <  series.day + interval '1 day'
+      LEFT JOIN "Payment" p
+        ON p."orderId" = o.id
+       AND p."storeId" = ${storeId}
+      GROUP BY series.day
+      ORDER BY series.day ASC
+    `);
+
+    return rows.map((r) => ({
+      date: r.date.toISOString().slice(0, 10),
+      sales: Number(r.sales),
+      orders: Number(r.orders),
+    }));
+  }
+
+  // ─── Orders by status (zero-filled) ─────────────────────────
+
+  private async getOrdersByStatus(storeId: string) {
+    const rows = await this.db.order.groupBy({
+      by: ["status"],
+      where: { storeId },
+      _count: { _all: true },
+    });
+
+    const counts = new Map<OrderStatus, number>();
+    for (const r of rows) {
+      counts.set(r.status, r._count._all);
+    }
+
+    const all = Object.values(OrderStatus) as OrderStatus[];
+    return all.map((status) => ({
+      status,
+      count: counts.get(status) ?? 0,
+    }));
+  }
+
+  // ─── GET /admin/overview/top-products ───────────────────────
+
+  async topProducts(storeId: string, dto: GetTopProductsDto) {
     const limit = dto.limit ?? 4;
     const range = periodRange(dto.period);
 
-    // Aggregate order items within the period
     const grouped = await this.db.orderItem.groupBy({
       by: ["productId"],
       _sum: { quantity: true },
-      where: range.gte
-        ? { order: { placedAt: { gte: range.gte, lte: range.lte } } }
-        : undefined,
+      where: {
+        order: {
+          storeId,                                   // ← tenant filter
+          ...(range.gte ? { placedAt: { gte: range.gte, lte: range.lte } } : {}),
+        },
+      },
       orderBy: { _sum: { quantity: "desc" } },
       take: limit,
     });
 
     if (grouped.length === 0) {
-      // Fall back to newest products so the panel isn't empty
       const fallback = await this.db.product.findMany({
-        where: { status: "ACTIVE" },
+        where: { storeId, status: "ACTIVE" },
         orderBy: { createdAt: "desc" },
         take: limit,
       });
@@ -398,7 +345,7 @@ export class AdminOverviewService {
 
     const [products, allTimeSums] = await Promise.all([
       this.db.product.findMany({
-        where: { id: { in: productIds } },
+        where: { id: { in: productIds }, storeId },  // ← tenant filter
         select: {
           id: true,
           name: true,
@@ -410,7 +357,10 @@ export class AdminOverviewService {
       this.db.orderItem.groupBy({
         by: ["productId"],
         _sum: { quantity: true },
-        where: { productId: { in: productIds } },
+        where: {
+          productId: { in: productIds },
+          order: { storeId },                        // ← tenant filter
+        },
       }),
     ]);
 
@@ -436,6 +386,26 @@ export class AdminOverviewService {
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     return { items };
+  }
+
+  // ─── Period helper ──────────────────────────────────────────
+
+  private periodToDays(period: AdminOrderPeriod): number {
+    switch (period) {
+      case "today":
+        return 1;
+      case "this_week":
+        return 7;
+      case "this_month":
+        return 30;
+      case "last_month":
+        return 30;
+      case "this_year":
+        return 365;
+      case "all_time":
+      default:
+        return SALES_TREND_DAYS;
+    }
   }
 }
 

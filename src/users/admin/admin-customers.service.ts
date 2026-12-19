@@ -92,11 +92,9 @@ export class AdminCustomersService {
             },
           },
         }),
-        // Members = active subscription
         this.db.user.count({
           where: {
             role: "CUSTOMER",
-            subscription: { is: { status: "ACTIVE" } },
           },
         }),
       ]);
@@ -168,7 +166,6 @@ export class AdminCustomersService {
         where,
         include: {
           orders: { select: { id: true, total: true, placedAt: true } },
-          // subscription: { include: { plan: true } },
         },
         orderBy: { createdAt: "desc" },
         skip,
@@ -191,7 +188,6 @@ export class AdminCustomersService {
       include: {
         orders: { select: { id: true, total: true, placedAt: true } },
         addresses: true,
-        // subscription: { include: { plan: true } },
         activities: {
           orderBy: { occurredAt: "desc" },
           take: 30,

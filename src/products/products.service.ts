@@ -22,14 +22,14 @@ import {
 import { slugify } from "../common/utils/slug.util.js";
 import { nextCode } from "../common/utils/code.util.js";
 import { PromotionFinderService } from "../promotions/promotion-finder.service.js";
-import type{ Coords } from "../common/decorator/user-location.decorator.js";
+import type { Coords } from "../common/decorator/user-location.decorator.js";
 
 @Injectable()
 export class ProductsService {
   constructor(
     private db: DatabaseService,
     private promotionFinder: PromotionFinderService,
-  ) {}
+  ) { }
 
   private include = {
     category: { select: { id: true, name: true, slug: true } },
@@ -59,7 +59,7 @@ export class ProductsService {
 
   async findBySlug(slug: string, storeId?: string) {
     const p = await this.db.product.findUnique({
-      where: { slug  },
+      where: { slug },
       include: this.include,
     });
     if (!p || p.status !== "ACTIVE") throw new NotFoundException("Product not found");
@@ -127,6 +127,7 @@ export class ProductsService {
 
     // `radiusKm` is meaningless without a location — ignore it silently.
     // `sort=nearest` also falls back to the default ordering.
+
 
     const orderBy = this.resolvePrismaSort(dto.sort);
 
@@ -545,14 +546,14 @@ export class ProductsService {
         displayOrder: dto.displayOrder ?? 0,
         variants: dto.variants?.length
           ? {
-              create: dto.variants.map((v) => ({
-                label: v.label,
-                sku: v.sku ?? `${sku}-${slugify(v.label)}`,
-                unitPrice: new Prisma.Decimal(v.unitPrice),
-                stock: v.stock ?? 0,
-                isDefault: v.isDefault ?? false,
-              })),
-            }
+            create: dto.variants.map((v) => ({
+              label: v.label,
+              sku: v.sku ?? `${sku}-${slugify(v.label)}`,
+              unitPrice: new Prisma.Decimal(v.unitPrice),
+              stock: v.stock ?? 0,
+              isDefault: v.isDefault ?? false,
+            })),
+          }
           : undefined,
       },
       include: this.include,
@@ -652,15 +653,15 @@ export class ProductsService {
           displayOrder: dto.displayOrder ?? undefined,
           variants: dto.variants?.length
             ? {
-                create: dto.variants.map((v) => ({
-                  label: v.label,
-                  sku:
-                    v.sku ?? `${dto.sku ?? existing.sku}-${slugify(v.label)}`,
-                  unitPrice: new Prisma.Decimal(v.unitPrice),
-                  stock: v.stock ?? 0,
-                  isDefault: v.isDefault ?? false,
-                })),
-              }
+              create: dto.variants.map((v) => ({
+                label: v.label,
+                sku:
+                  v.sku ?? `${dto.sku ?? existing.sku}-${slugify(v.label)}`,
+                unitPrice: new Prisma.Decimal(v.unitPrice),
+                stock: v.stock ?? 0,
+                isDefault: v.isDefault ?? false,
+              })),
+            }
             : undefined,
         },
         include: this.include,
@@ -723,5 +724,34 @@ export class ProductsService {
 
       return { productId, stock: nextStock };
     });
+  }
+
+  async inventoryStats(storeId: string) {
+    const [totalProducts, inStock, outOfStock, lowStockRow] = await Promise.all([
+      this.db.product.count({ where: { storeId, status: "ACTIVE" } }),
+      this.db.product.count({
+        where: { storeId, status: "ACTIVE", stock: { gt: 0 } },
+      }),
+      this.db.product.count({
+        where: { storeId, status: "ACTIVE", stock: { lte: 0 } },
+      }),
+      this.db.$queryRaw<Array<{ count: number }>>(Prisma.sql`
+      SELECT COUNT(*)::int AS count
+      FROM "Product"
+      WHERE "storeId" = ${storeId}
+        AND status = 'ACTIVE'
+        AND stock > 0
+        AND stock <= "reorderLevel"
+    `),
+    ]);
+
+    const lowStock = lowStockRow[0]?.count ?? 0;
+
+    return {
+      totalProducts: { value: totalProducts },
+      inStock: { value: inStock },
+      lowStock: { value: lowStock },
+      outOfStock: { value: outOfStock },
+    };
   }
 }

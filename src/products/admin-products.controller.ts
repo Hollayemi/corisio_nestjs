@@ -32,13 +32,21 @@ export class AdminProductsController {
   constructor(
     private products: ProductsService,
     private cloudinary: CloudinaryService,
-  ) {}
+  ) { }
 
   @Get()
   async list(@Req() req: any, @Query() dto: ListProductsDto) {
     return {
       message: "OK",
       data: await this.products.listAdmin(req.storeId, dto),
+    };
+  }
+
+  @Get("stats")
+  async stats(@Req() req: any) {
+    return {
+      message: "OK",
+      data: await this.products.inventoryStats(req.storeId),
     };
   }
 
@@ -61,7 +69,7 @@ export class AdminProductsController {
       throw new BadRequestException("Product image required");
     }
     const urls = await this.cloudinary.uploadMany(images);
-console.log("urls", urls);
+    console.log("urls", urls);
     return {
       message: "Product created",
       data: await this.products.create(req.storeId, {
