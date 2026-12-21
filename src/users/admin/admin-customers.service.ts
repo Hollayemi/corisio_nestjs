@@ -206,10 +206,18 @@ export class AdminCustomersService {
       );
     }
 
+    // Blocking is a platform decision (/super-admin); stores can neither set nor lift it.
+    if (dto.status === "BLOCKED") {
+      throw new BadRequestException("Only the Corisio team can block an account");
+    }
+
     const user = await this.db.user.findFirst({
       where: { id, role: "CUSTOMER" },
     });
     if (!user) throw new NotFoundException("Customer not found");
+    if (user.customerStatus === "BLOCKED") {
+      throw new BadRequestException("This account was blocked by the Corisio team");
+    }
 
     await this.db.user.update({
       where: { id },

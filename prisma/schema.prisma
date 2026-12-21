@@ -16,6 +16,10 @@ enum Role {
   SUPER_ADMIN
   SUPPORT
   CUSTOMER
+  // Platform staff (see src/super-admin/permissions.ts for what each can do)
+  ADMIN
+  FINANCE
+  MODERATOR
 }
 
 enum SignupAccountType {
@@ -35,6 +39,7 @@ enum StoreStatus {
   ACTIVE
   SUSPENDED
   CLOSED
+  REJECTED // application refused by platform staff (reason in Store.statusReason)
 }
 
 enum TeamMemberStatus {
@@ -53,6 +58,7 @@ enum CustomerStatus {
   ACTIVE
   INACTIVE
   SUSPENDED
+  BLOCKED
 }
 
 enum CustomerActivityType {
@@ -77,6 +83,15 @@ enum ProductStatus {
   ACTIVE
   INACTIVE
   DRAFT
+  PENDING_REVIEW // waiting for platform moderation
+  REJECTED       // refused by moderation (reason in Product.moderationReason)
+  SUSPENDED      // pulled by platform staff
+}
+
+// How new products reach customers. Policy lives in PlatformSettings.
+enum ProductModeration {
+  IMMEDIATE
+  MODERATED
 }
 
 enum StockStatus {
@@ -239,6 +254,13 @@ model Store {
   email       String
   phone       String
   status      StoreStatus @default(PENDING)
+
+  // Why the platform last rejected/suspended this store (shown to the owner)
+  statusReason      String?
+  statusChangedAt   DateTime?
+  // true when the store was suspended only because its owner account was
+  // suspended/blocked, so reactivating the owner can restore it
+  suspendedViaOwner Boolean   @default(false)
 
   // Platform fee / commission (optional)
   commissionRate Decimal? @db.Decimal(5, 2)
@@ -426,6 +448,7 @@ model User {
 
   @@index([email])
   @@index([role])
+  @@index([createdAt])
 }
 
 model OAuthAccount {
@@ -604,15 +627,19 @@ model Category {
   image        String?
   status       CategoryStatus @default(ACTIVE)
   displayOrder Int            @default(0)
+  parentId     String?
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 
+  parent          Category?       @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children        Category[]      @relation("CategoryTree")
   products        Product[]
   promotions      Promotion[]
   storeCategories StoreCategory[]
 
   @@index([slug])
   @@index([status])
+  @@index([parentId])
 }
 
 // Which categories each store sells
@@ -650,6 +677,7 @@ model Product {
   stock            Int           @default(0)
   reorderLevel     Int           @default(5)
   status           ProductStatus @default(ACTIVE)
+  moderationReason String?
   isFeatured       Boolean       @default(false)
   tags             String[]
   displayOrder     Int           @default(0)
@@ -820,6 +848,12 @@ model Order {
   discount         Decimal      @default(0) @db.Decimal(12, 2)
   deliveryFee      Decimal      @default(0) @db.Decimal(12, 2)
   total            Decimal      @db.Decimal(12, 2)
+  /**
+   * Commission snapshot taken when the order is placed, so later changes to the
+   * platform rate never rewrite history. NULL = no snapshot was taken.
+   */
+  commissionRate   Decimal?     @db.Decimal(5, 2)
+  commissionAmount Decimal?     @db.Decimal(12, 2)
   status           OrderStatus  @default(PENDING)
   type             OrderType    @default(SHOP)
   deliveryType     DeliveryType
@@ -1105,6 +1139,7 @@ model Payment {
   @@index([userId])
   @@index([status])
   @@index([providerRef])
+  @@index([createdAt])
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1163,6 +1198,8 @@ model AuditLog {
   storeId    String?
   actorId    String?
   action     String // "product.update", "order.refund"
+  /** Why the action was taken (required for suspend/reject/settings changes) */
+  reason     String?
   entityType String
   entityId   String?
   before     Json?
@@ -1194,4 +1231,22 @@ model Counter {
 
   @@unique([storeId, name])
   @@index([storeId])
+}
+
+// ─────────────────────────────────────────────────────────────
+// PLATFORM SETTINGS (single row, id = "platform")
+// Policy lives here instead of in code: commission, moderation, fulfilment.
+// Changed only through /super-admin/settings, always audited.
+// ─────────────────────────────────────────────────────────────
+
+model PlatformSettings {
+  id                String            @id @default("platform")
+  commissionPercent Decimal           @default(0) @db.Decimal(5, 2)
+  productModeration ProductModeration @default(IMMEDIATE)
+  fulfilmentMethods DeliveryType[]    @default([DELIVERY, PICKUP])
+  minWithdrawal     Decimal?          @db.Decimal(12, 2)
+  currency          String            @default("NGN")
+  updatedById       String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
 }

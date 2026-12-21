@@ -1,3 +1,5 @@
+import { isPlatformStaff, permissionsForRole } from "../super-admin/permissions.js";
+
 export type UserRow = {
   id: string;
   name: string;
@@ -31,6 +33,8 @@ export function serializeUserProfile(u: UserRow, memberships?: any[]) {
     phone: u.phone ?? "",
     avatarUrl: u.image ?? null,
     role: u.role,
+    // Platform staff only: what the admin UI may show. The API re-checks every request.
+    permissions: isPlatformStaff(u.role) ? permissionsForRole(u.role) : undefined,
     pendingAccountType: u.pendingAccountType,
     emailVerified: u.emailVerified?.toISOString() ?? null,
     createdAt: u.createdAt.toISOString(),

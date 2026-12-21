@@ -15,6 +15,7 @@ import {
 } from "./dto/list-global-products.dto.js";
 import { DatabaseService } from "../database/database.service.js";
 import { Prisma } from "../generated/prisma/client.js";
+import type { ProductStatus } from "../generated/prisma/enums.js";
 import {
   serializeProduct,
   serializeProducts,
@@ -24,12 +25,48 @@ import { nextCode } from "../common/utils/code.util.js";
 import { PromotionFinderService } from "../promotions/promotion-finder.service.js";
 import type { Coords } from "../common/decorator/user-location.decorator.js";
 
+/** Statuses only the platform team may set (via /super-admin). */
+const PLATFORM_ONLY_STATUSES: ProductStatus[] = ["PENDING_REVIEW", "REJECTED", "SUSPENDED"];
+
+/**
+ * What status a store's create/update may actually produce.
+ *  - stores can never set PENDING_REVIEW / REJECTED / SUSPENDED themselves
+ *  - a suspended product stays suspended until the platform restores it
+ *  - when the platform moderates products, going live means PENDING_REVIEW first
+ *    (editing an already-live product doesn't send it back to review)
+ */
+export function resolveStoreProductStatus(
+  requested: ProductStatus | undefined,
+  existing: ProductStatus | null,
+  moderated: boolean,
+): ProductStatus | undefined {
+  if (requested && PLATFORM_ONLY_STATUSES.includes(requested)) {
+    throw new BadRequestException("Only the Corisio team can set that status");
+  }
+  if (existing === "SUSPENDED") {
+    if (requested) {
+      throw new ForbiddenException("This product was suspended by Corisio and can't be changed until it is restored");
+    }
+    return undefined;
+  }
+  if (requested === "ACTIVE" && existing !== "ACTIVE" && moderated) return "PENDING_REVIEW";
+  return requested;
+}
+
 @Injectable()
 export class ProductsService {
   constructor(
     private db: DatabaseService,
     private promotionFinder: PromotionFinderService,
   ) { }
+
+  private async isModerated() {
+    const settings = await this.db.platformSettings.findUnique({
+      where: { id: "platform" },
+      select: { productModeration: true },
+    });
+    return settings?.productModeration === "MODERATED";
+  }
 
   private include = {
     category: { select: { id: true, name: true, slug: true } },
@@ -175,7 +212,8 @@ export class ProductsService {
     const storeSlug = dto.store ?? null;
     const isFeatured = dto.isFeatured ?? null;
     const onSale = dto.onSale ?? null;
-    const status = dto.status ?? "ACTIVE";
+    // Public catalog: only live products, whatever the caller asks for.
+    const status = "ACTIVE";
     const radiusMeters = dto.radiusKm != null ? Math.round(dto.radiusKm * 1000) : null;
 
     // Center point, reused in every branch of the SQL
@@ -328,7 +366,8 @@ export class ProductsService {
 
   private buildPrismaWhere(dto: ListGlobalProductsDto): Prisma.ProductWhereInput {
     const where: Prisma.ProductWhereInput = {
-      status: dto.status ?? "ACTIVE",
+      // Public catalog: only live products, whatever the caller asks for.
+      status: "ACTIVE",
       stock: { gt: 0 },
       store: {
         status: "ACTIVE",
@@ -540,7 +579,7 @@ export class ProductsService {
         weight: dto.weight != null ? new Prisma.Decimal(dto.weight) : null,
         stock: dto.stock ?? 0,
         reorderLevel: dto.reorderLevel ?? 5,
-        status: dto.status ?? "ACTIVE",
+        status: resolveStoreProductStatus(dto.status ?? "ACTIVE", null, await this.isModerated()),
         isFeatured: dto.isFeatured ?? false,
         tags: dto.tags ?? [],
         displayOrder: dto.displayOrder ?? 0,
@@ -581,6 +620,8 @@ export class ProductsService {
       include: { variants: true },
     });
     if (!existing) throw new NotFoundException("Product not found");
+
+    const nextStatus = resolveStoreProductStatus(dto.status, existing.status, await this.isModerated());
 
     if (dto.categoryId && dto.categoryId !== existing.categoryId) {
       const link = await this.db.storeCategory.findUnique({
@@ -647,7 +688,7 @@ export class ProductsService {
                 : new Prisma.Decimal(dto.weight),
           stock: dto.stock ?? undefined,
           reorderLevel: dto.reorderLevel ?? undefined,
-          status: dto.status ?? undefined,
+          status: nextStatus,
           isFeatured: dto.isFeatured ?? undefined,
           tags: dto.tags ?? undefined,
           displayOrder: dto.displayOrder ?? undefined,

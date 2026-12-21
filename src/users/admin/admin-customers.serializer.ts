@@ -11,10 +11,11 @@ const lc = (s: string) => s.toLowerCase();
  * INACTIVE → derived: no orders in 90 days
  */
 export function deriveCustomerStatus(
-  persisted: "ACTIVE" | "INACTIVE" | "SUSPENDED",
+  persisted: "ACTIVE" | "INACTIVE" | "SUSPENDED" | "BLOCKED",
   lastOrderAt: Date | null,
 ): "active" | "inactive" | "suspended" {
-  if (persisted === "SUSPENDED") return "suspended";
+  // Store staff see blocked (a platform decision) as suspended.
+  if (persisted === "SUSPENDED" || persisted === "BLOCKED") return "suspended";
   if (!lastOrderAt) return "inactive";
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - 90);
