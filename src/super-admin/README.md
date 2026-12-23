@@ -62,7 +62,29 @@ All responses use the standard envelope. Lists are always server-paginated: `?pa
 - **Money:** GMV (orders placed, excluding cancelled), successful payment volume (confirmed payments) and platform commission are three different numbers. Commission is summed from the snapshot stored on each order; if no order has one, the KPI is `null` rather than a fake 0. Unavailable metrics (payouts, tickets) are `null`.
 - **Product moderation:** with `PlatformSettings.productModeration = MODERATED`, a store's product goes `PENDING_REVIEW` before it is live. Stores cannot set `PENDING_REVIEW`/`REJECTED`/`SUSPENDED` themselves or un-suspend a product. The public catalog always returns only `ACTIVE` products from `ACTIVE` stores, whatever `status` a caller passes.
 
+## Store verification, earnings and payouts (added later)
+
+Code: `src/verification` (documents), `src/finance` (ledger, bank accounts, withdrawals), `src/super-admin/payouts`, plus review endpoints in `src/super-admin/stores`. Contract with the frontend: `STORE_OWNER_API.md` in the frontend repo.
+
+**Configuration (required):**
+- `PAYOUT_ENCRYPTION_KEY`: 32 bytes as 64 hex characters (generate with `openssl rand -hex 32`). Bank account numbers are encrypted with it; without it, saving or paying out refuses to run. Losing the key makes saved account numbers unreadable, so back it up like any secret.
+- `BANK_ACCOUNT_COOLDOWN_HOURS` (default 24): after a bank account is added or changed, withdrawals are paused this long.
+- Cloudinary credentials as already used. Documents are uploaded as private `authenticated` assets and opened only through links that expire after 10 minutes.
+
+**How the money works**
+- Commission is worked out when the order is placed (store override, else the platform rate) and stored on the order. Formula in `src/finance/commission.ts`: percentage of subtotal minus discounts, delivery fee excluded. This is an assumption; change it in that one file.
+- When an order is **delivered** (and has a confirmed payment) the sale and the commission are booked to the store's append-only ledger. A store's balance is always the sum of its ledger entries. Booking the same event twice is harmless (unique key). `PlatformSettings.payoutHoldDays` delays when money becomes withdrawable.
+- A withdrawal locks the store row, checks the balance inside the transaction and sets the money aside. The browser's request id makes retries and double clicks return the same payout. Each payout keeps a snapshot of the destination account at the time it was requested.
+- Platform side: requested -> approved -> paid | failed, requested -> rejected. Rejected/failed give the money back. If `PlatformSettings.payoutDualControlAbove` is set, the person who approved a payout of that size or more can't also mark it paid. Full account numbers appear only in the payout detail call, which is logged.
+- Store approval is refused until all required documents are approved by a person.
+
 ## Known gaps (Phase 2 / needs a decision)
+
+- **Refunds and returns are not processable yet.** Customers can file a return request, but nothing approves it, refunds the customer or changes the order status. `LedgerService.reverseOrder` is ready (and tested) and must be called by that flow when it is built.
+- **Payouts are paid by hand** (bank transfer, then "mark paid"). Paystack Transfers can automate it later without changing the states.
+- **Settings screen:** `payoutHoldDays` and `payoutDualControlAbove` exist in the database but have no field in the admin settings page yet.
+- Email notifications are best effort; there are no in-app notifications.
+- Rate limiting of bank lookups is in memory (per server instance).
 
 - **Commission is not yet stamped on new orders.** `Order.commissionRate/commissionAmount` exist, but order placement doesn't fill them because the formula (on subtotal? delivery fee? discounts?) is a business decision. Until then the commission KPI shows "not available yet".
 - **No rate limiting** on these endpoints (the repo has no throttler installed). Add `@nestjs/throttler` before launch, especially for `verify`, status changes and settings.

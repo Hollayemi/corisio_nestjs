@@ -34,10 +34,6 @@ import { UpdateNotificationSettingsDto } from "./dto/update-notification-setting
 import { InviteAdminUserDto } from "./dto/invite-admin.dto.js";
 import { UpdateTeamStatusDto } from "./dto/update-team-status.dto.js";
 
-// ─────────────────────────────────────────────────────────────
-// PERSONAL SETTINGS (user-scoped — no store context needed)
-// ─────────────────────────────────────────────────────────────
-
 @UseGuards(JwtAuthGuard)
 @Controller("admin/settings")
 export class AdminSettingsController {
@@ -46,8 +42,6 @@ export class AdminSettingsController {
     private security: SecurityService,
     private notifications: AdminNotificationsService,
   ) { }
-
-  // ─── Profile ─────────────────────────────────────────────
 
   @Get("profile")
   async getProfile(@CurrentUser() u: AuthUser) {
@@ -75,7 +69,6 @@ export class AdminSettingsController {
     };
   }
 
-  // ─── Security ────────────────────────────────────────────
 
   @Get("security")
   async getSecurity(@CurrentUser() u: AuthUser) {
@@ -161,7 +154,7 @@ export class AdminSettingsController {
 // ─────────────────────────────────────────────────────────────
 
 @UseGuards(JwtAuthGuard, StoreContextGuard, StoreMemberGuard)
-@Controller("admin/stores/current")
+@Controller("admin/settings")
 export class StoreSettingsController {
   constructor(
     private notifications: AdminNotificationsService,

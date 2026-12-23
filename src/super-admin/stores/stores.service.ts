@@ -9,6 +9,11 @@ import { SANotifier } from "../common/notifier.service.js";
 import type { SAListQueryDto } from "../common/list-query.dto.js";
 import type { StatusChangeDto } from "../common/status.dto.js";
 import { STORE_STATUS_IN, storeStatusOut } from "../common/status-maps.js";
+import { effectiveCommissionPercent } from "../../finance/commission.js";
+import { DocumentStorageService } from "../../verification/document-storage.service.js";
+import { parseDocumentType } from "../../verification/verification.service.js";
+import { buildVerification } from "../../verification/verification.serializer.js";
+import { DOCUMENT_CONFIG } from "../../verification/verification.config.js";
 
 const LIST_INCLUDE = {
   members: {
@@ -42,6 +47,7 @@ export class SAStoresService {
     private db: DatabaseService,
     private audit: AuditService,
     private notifier: SANotifier,
+    private storage: DocumentStorageService,
   ) {}
 
   async list(q: SAListQueryDto) {
@@ -84,9 +90,17 @@ export class SAStoresService {
   async detail(id: string) {
     const s = await this.db.store.findUnique({
       where: { id },
-      include: { ...LIST_INCLUDE, location: { select: { region: true, address: true, phone: true } } },
+      include: {
+        ...LIST_INCLUDE,
+        location: { select: { region: true, address: true, phone: true } },
+        verificationReviewedBy: { select: { name: true } },
+      },
     });
     if (!s) throw new NotFoundException("Store not found");
+    const [docs, platformPercent] = await Promise.all([
+      this.db.storeDocument.findMany({ where: { storeId: id } }),
+      effectiveCommissionPercent(this.db, { commissionRate: null }),
+    ]);
 
     const history = await this.db.auditLog.findMany({
       where: { entityType: "Store", entityId: id, action: { startsWith: "store." } },
@@ -102,6 +116,12 @@ export class SAStoresService {
       phone: s.phone,
       address: s.location?.address ?? null,
       statusReason: s.status === StoreStatus.ACTIVE ? null : s.statusReason,
+      verification: buildVerification(s, docs, this.storage),
+      commission: {
+        platformPercent: Number(platformPercent),
+        overridePercent: s.commissionRate === null ? null : Number(s.commissionRate),
+        effectivePercent: Number(s.commissionRate ?? platformPercent),
+      },
       statusHistory: history.map((h) => ({
         status: ((h.after as { status?: string } | null)?.status ?? h.action.replace("store.", "")),
         reason: h.reason,
@@ -128,6 +148,8 @@ export class SAStoresService {
       ctx: AuditContext;
       emailSubject: string;
       emailBody: string;
+      /** extra store fields to set in the same atomic update */
+      extra?: Prisma.StoreUncheckedUpdateManyInput;
     },
   ) {
     const now = new Date();
@@ -142,6 +164,7 @@ export class SAStoresService {
           statusReason: opts.reason,
           statusChangedAt: now,
           suspendedViaOwner: false,
+          ...opts.extra,
         },
       });
       if (res.count === 0) {
@@ -167,9 +190,16 @@ export class SAStoresService {
     return this.detail(id);
   }
 
-  approve(id: string, ctx: AuditContext) {
+  async approve(id: string, ctx: AuditContext) {
+    // No store goes live without its identity documents approved by a person.
+    const docs = await this.db.storeDocument.findMany({ where: { storeId: id }, select: { type: true, status: true } });
+    const unapproved = DOCUMENT_CONFIG.filter((c) => c.required && docs.find((d) => d.type === c.type)?.status !== "APPROVED");
+    if (unapproved.length > 0) {
+      throw new ConflictException(`Approve these documents first: ${unapproved.map((u) => u.label).join(", ")}`);
+    }
     return this.transition(id, {
       from: [StoreStatus.PENDING], to: StoreStatus.ACTIVE, action: "store.approve", reason: null, ctx,
+      extra: { verificationState: "APPROVED", verificationReviewedAt: new Date(), verificationReviewedById: ctx.actorId, verificationNote: null },
       emailSubject: "Your Corisio store is approved",
       emailBody: "Good news: your store has been approved and is now visible to customers.",
     });
@@ -202,5 +232,88 @@ export class SAStoresService {
       });
     }
     throw new BadRequestException("Status must be 'suspended' or 'approved' (use approve/reject for applications)");
+  }
+
+  // ─── Document review ─────────────────────────────────────
+
+  /** Approve one document, or flag it with what to fix. The owner is NOT emailed until the store is sent back. */
+  async reviewDocument(id: string, rawType: string, decision: "approved" | "changes_requested", noteRaw: string | undefined, ctx: AuditContext) {
+    const type = parseDocumentType(rawType);
+    const note = decision === "changes_requested" ? requireReason(noteRaw) : null;
+    const now = new Date();
+
+    await this.db.$transaction(async (tx) => {
+      const store = await tx.store.findUnique({ where: { id }, select: { status: true, verificationState: true } });
+      if (!store) throw new NotFoundException("Store not found");
+      if (store.status !== StoreStatus.PENDING || store.verificationState !== "IN_REVIEW") {
+        throw new ConflictException("Documents can only be reviewed while the store is waiting for review");
+      }
+      const res = await tx.storeDocument.updateMany({
+        where: { storeId: id, type, status: "UPLOADED" },
+        data: {
+          status: decision === "approved" ? "APPROVED" : "CHANGES_REQUESTED",
+          note, reviewedAt: now, reviewedById: ctx.actorId,
+        },
+      });
+      if (res.count === 0) throw new ConflictException("This document isn't waiting for review");
+      await this.audit.record(
+        {
+          action: decision === "approved" ? "store.document_approve" : "store.document_flag",
+          entityType: "Store", entityId: id, storeId: id, after: { document: type.toLowerCase(), decision }, reason: note,
+        },
+        ctx, tx,
+      );
+    });
+    return this.detail(id);
+  }
+
+  /** Sends the store back to its owner: they're emailed the note and the documents that need fixing. */
+  async requestInfo(id: string, noteRaw: string, ctx: AuditContext) {
+    const note = requireReason(noteRaw);
+    const flagged = await this.db.storeDocument.findMany({ where: { storeId: id, status: "CHANGES_REQUESTED" }, select: { type: true, note: true } });
+
+    await this.db.$transaction(async (tx) => {
+      const res = await tx.store.updateMany({
+        where: { id, status: StoreStatus.PENDING, verificationState: "IN_REVIEW" },
+        data: { verificationState: "NEEDS_INFO", verificationNote: note },
+      });
+      if (res.count === 0) throw new ConflictException("Only a store waiting for review can be sent back");
+      await this.audit.record(
+        { action: "store.request_info", entityType: "Store", entityId: id, storeId: id, after: { verification: "needs_info", flagged: flagged.map((f) => f.type.toLowerCase()) }, reason: note },
+        ctx, tx,
+      );
+    });
+
+    const labels = new Map(DOCUMENT_CONFIG.map((c) => [c.type, c.label]));
+    const list = flagged.map((f) => `- ${labels.get(f.type)}${f.note ? `: ${f.note}` : ""}`).join("\n");
+    await this.notifier.tellStoreOwners(
+      id,
+      "Corisio needs a few changes to your store application",
+      `${note}${list ? `\n\nDocuments to fix:\n${list}` : ""}\n\nSign in to your dashboard, open Verification, fix these and send them again.`,
+    );
+    return this.detail(id);
+  }
+
+  /** Per-store commission override. Applies to new orders only (each order stores the rate it was charged). */
+  async setCommission(id: string, percent: number | null, reasonRaw: string, ctx: AuditContext) {
+    const reason = requireReason(reasonRaw);
+    await this.db.$transaction(async (tx) => {
+      const before = await tx.store.findUnique({ where: { id }, select: { commissionRate: true } });
+      if (!before) throw new NotFoundException("Store not found");
+      const next = percent === null ? null : new Prisma.Decimal(percent);
+      if ((before.commissionRate === null && next === null) || (before.commissionRate && next && before.commissionRate.equals(next))) {
+        throw new BadRequestException("That's already this store's rate");
+      }
+      await tx.store.update({ where: { id }, data: { commissionRate: next } });
+      await this.audit.record(
+        {
+          action: "store.commission_update", entityType: "Store", entityId: id, storeId: id,
+          before: { overridePercent: before.commissionRate === null ? null : Number(before.commissionRate) },
+          after: { overridePercent: percent }, reason,
+        },
+        ctx, tx,
+      );
+    });
+    return this.detail(id);
   }
 }

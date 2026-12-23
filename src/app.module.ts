@@ -19,6 +19,8 @@ import { SettingsModule } from './settings/settings.module.js';
 import { NotificationModule } from './notification/notification.module.js';
 import { StoresModule } from './stores/stores.module.js';
 import { SuperAdminModule } from './super-admin/super-admin.module.js';
+import { FinanceModule } from './finance/finance.module.js';
+import { VerificationModule } from './verification/verification.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -40,6 +42,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     NotificationModule,
     StoresModule,
     SuperAdminModule,
+    FinanceModule,
+    VerificationModule,
     // ObserveModule.forRoot({
     //   appKey: 'Ovb9DPHg&zOypzWs',
     //   appSecret: 'v6fzLl22$XB$GbtmzXM^roiVoQefjrK9^ELcx$$nFZnTX',

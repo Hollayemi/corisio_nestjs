@@ -1,4 +1,5 @@
 // src/admin-orders/admin-orders.service.ts
+import { LedgerService } from "../finance/ledger.service.js";
 import {
   BadRequestException,
   ForbiddenException,
@@ -24,7 +25,10 @@ import { advanceTimeline, OrderStep } from "./order-timeline.js";
 export class AdminOrdersService {
   private readonly logger = new Logger(AdminOrdersService.name);
 
-  constructor(private db: DatabaseService) {}
+  constructor(
+    private db: DatabaseService,
+    private ledger: LedgerService,
+  ) {}
 
   private periodRange(period?: AdminOrderPeriod) {
     // ...unchanged...
@@ -196,6 +200,13 @@ export class AdminOrdersService {
           timeline: newTimeline as unknown as Prisma.InputJsonValue,
         },
       });
+
+      // Delivery is when the sale and Corisio's commission are booked to the store's ledger.
+      // (Refunds must call LedgerService.reverseOrder once returns can be processed: today
+      // nothing moves a delivered order to RETURNED/REFUNDED.)
+      if (dto.status === "DELIVERED") {
+        await this.ledger.postOrderDelivered(tx, order, now);
+      }
 
       await tx.auditLog.create({
         data: {

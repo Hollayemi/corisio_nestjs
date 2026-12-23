@@ -2,6 +2,10 @@ import { Module } from "@nestjs/common";
 import { DatabaseModule } from "../database/database.module.js";
 import { NotificationModule } from "../notification/notification.module.js";
 import { PaymentsModule } from "../payments/payments.module.js";
+import { FinanceModule } from "../finance/finance.module.js";
+import { VerificationModule } from "../verification/verification.module.js";
+import { SAPayoutsController } from "./payouts/payouts.controller.js";
+import { SAPayoutsService } from "./payouts/payouts.service.js";
 import { AuditService } from "./audit/audit.service.js";
 import { SANotifier } from "./common/notifier.service.js";
 import { PermissionsGuard } from "./guards/permissions.guard.js";
@@ -32,7 +36,7 @@ import { SAUsersService } from "./users/users.service.js";
  * handler declares the permission it needs (deny by default).
  */
 @Module({
-  imports: [DatabaseModule, NotificationModule, PaymentsModule],
+  imports: [DatabaseModule, NotificationModule, PaymentsModule, FinanceModule, VerificationModule],
   controllers: [
     SAOverviewController,
     SAUsersController,
@@ -42,6 +46,7 @@ import { SAUsersService } from "./users/users.service.js";
     SACategoriesController,
     SAOrdersController,
     SAPaymentsController,
+    SAPayoutsController,
     SASettingsController,
     SAActivityController,
   ],
@@ -57,6 +62,7 @@ import { SAUsersService } from "./users/users.service.js";
     SACategoriesService,
     SAOrdersService,
     SAPaymentsService,
+    SAPayoutsService,
     SASettingsService,
     SAActivityService,
   ],

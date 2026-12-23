@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Patch, Query, Req, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard.js";
 import { Audit, type AuditContext } from "../decorators/audit-context.decorator.js";
 import { RequirePermission } from "../decorators/require-permission.decorator.js";
@@ -17,6 +17,12 @@ export class SAStoreOwnersController {
   @RequirePermission(PERMISSIONS.storeOwnersView)
   async list(@Query() q: SAListQueryDto) {
     return { message: "OK", data: await this.owners.list(q) };
+  }
+
+  @Get(":id")
+  @RequirePermission(PERMISSIONS.storeOwnersView)
+  async detail(@Param("id") id: string, @Req() req: { user: { role: string } }) {
+    return { message: "OK", data: await this.owners.detail(id, req.user.role) };
   }
 
   @Patch(":id/status")

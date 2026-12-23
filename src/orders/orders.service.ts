@@ -23,6 +23,7 @@ import { DatabaseService } from "../database/database.service.js";
 import { PaystackService } from "../payments/paystack.service.js";
 import { Prisma, PromotionStatus } from "../generated/prisma/client.js";
 import { nextOrderNumber } from "../common/utils/code.util.js";
+import { calculateCommission, effectiveCommissionPercent } from "../finance/commission.js";
 import { buildTimeline, canRate, closeTimeline, markRated } from "./order-timeline.js";
 
 @Injectable()
@@ -286,6 +287,14 @@ export class OrdersService {
     // ── 7. Order number ──
     const orderNumber = await nextOrderNumber(this.db, storeId, store.orderPrefix ?? "ORD");
 
+    // Corisio's commission is worked out now and stored on the order, so later rate changes
+    // never rewrite what this order was charged.
+    const commission = calculateCommission(
+      subtotal,
+      roundedDiscount,
+      await effectiveCommissionPercent(this.db, store),
+    );
+
     // ── 8. Transaction ──
     const order = await this.db.$transaction(async (tx) => {
       const created = await tx.order.create({
@@ -299,6 +308,8 @@ export class OrdersService {
           discount: new Prisma.Decimal(roundedDiscount),
           deliveryFee: new Prisma.Decimal(deliveryFee),
           total: new Prisma.Decimal(total),
+          commissionRate: commission.rate,
+          commissionAmount: commission.amount,
           status: "PENDING",
           type: "SHOP",
           deliveryType: isDelivery ? "DELIVERY" : "PICKUP",

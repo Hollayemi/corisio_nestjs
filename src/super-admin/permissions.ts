@@ -21,6 +21,8 @@ export const PERMISSIONS = {
   ordersView: "orders.view",
   paymentsView: "payments.view",
   paymentsVerify: "payments.verify",
+  payoutsView: "payouts.view",
+  payoutsManage: "payouts.manage",
   settingsView: "settings.view",
   settingsManage: "settings.manage",
   auditView: "audit.view",
@@ -51,9 +53,11 @@ export const ROLE_PERMISSIONS: Partial<Record<Role, readonly Permission[]>> = {
   [Role.ADMIN]: [
     P.overviewView, P.usersView, P.usersManage, P.storeOwnersView, P.storeOwnersManage,
     P.storesView, P.storesManage, P.productsView, P.productsModerate, P.categoriesManage,
-    P.ordersView, P.paymentsView, P.settingsView, P.auditView,
+    P.ordersView, P.paymentsView, P.payoutsView, P.settingsView, P.auditView,
   ],
-  [Role.FINANCE]: [P.overviewView, P.ordersView, P.paymentsView, P.paymentsVerify],
+  [Role.FINANCE]: [
+    P.overviewView, P.ordersView, P.paymentsView, P.paymentsVerify, P.payoutsView, P.payoutsManage,
+  ],
   [Role.SUPPORT]: [P.overviewView, P.usersView, P.storeOwnersView, P.storesView, P.ordersView],
   [Role.MODERATOR]: [
     P.overviewView, P.storeOwnersView, P.storesView, P.productsView, P.productsModerate,

@@ -138,6 +138,7 @@ export class SAOverviewService {
     const canSeeMoney = roleHasPermission(role, PERMISSIONS.paymentsView);
     const canSeeAudit = roleHasPermission(role, PERMISSIONS.auditView);
 
+    const canSeePayouts = roleHasPermission(role, PERMISSIONS.payoutsView);
     const failedSince = addDays(new Date(), -7);
     const [cur, prev, totalNow, totalPrev, ownersNow, ownersPrev, snap, live, queues, recent] = await Promise.all([
       this.series(period),
@@ -156,6 +157,7 @@ export class SAOverviewService {
       Promise.all([
         this.db.product.count({ where: { status: "PENDING_REVIEW" } }),
         this.db.payment.count({ where: { status: "FAILED", createdAt: { gte: failedSince } } }),
+        canSeePayouts ? this.db.payout.count({ where: { status: "REQUESTED" } }) : Promise.resolve(null),
       ]),
       canSeeAudit
         ? this.db.auditLog.findMany({
@@ -170,7 +172,7 @@ export class SAOverviewService {
     const flow = (f: (d: Day) => number): Kpi => ({ value: sum(cur, f), previous: sum(prev, f) });
     const money = (f: (d: Day) => number): Kpi => (canSeeMoney ? flow(f) : null);
     const [activeStores, listedProducts, pendingOrders, pendingStores] = live;
-    const [productsAwaiting, failedPayments] = queues;
+    const [productsAwaiting, failedPayments, pendingPayouts] = queues;
 
     return {
       period: { from: lagosDateKey(period.from), to: lagosDateKey(period.to) },
@@ -187,7 +189,7 @@ export class SAOverviewService {
         platformCommission: snap > 0 ? money((d) => d.commission) : null,
         pendingOrders: { value: pendingOrders, previous: null },
         pendingStoreApplications: { value: pendingStores, previous: null },
-        pendingPayouts: null, // Phase 2: payouts module
+        pendingPayouts: pendingPayouts === null ? null : { value: pendingPayouts, previous: null },
         openTickets: null, // Phase 2: support module
       },
       trend: cur.map((d) => (canSeeMoney ? d : { ...d, gmv: 0, paymentVolume: 0, commission: 0 })),
@@ -195,7 +197,7 @@ export class SAOverviewService {
         pendingStoreApprovals: pendingStores,
         productsAwaitingModeration: productsAwaiting,
         failedPayments,
-        pendingPayouts: null,
+        pendingPayouts,
         refundRequests: null,
         openDisputes: null,
         priorityTickets: null,

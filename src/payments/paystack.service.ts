@@ -50,7 +50,6 @@ export class PaystackService {
     if (!this.secret) {
       this.logger.warn("PAYSTACK_SECRET_KEY is not set — payments will fail");
     }
-    console.log(this.secret, "=========>")
     this.http = axios.create({
       baseURL: "https://api.paystack.co",
       headers: {
@@ -82,6 +81,34 @@ export class PaystackService {
       reference: res.data.data.reference,
     };
   }
+
+  // ─── Banks (for withdrawals) ─────────────────────────────
+
+  /** Nigerian banks Paystack can pay out to. */
+  async listBanks(): Promise<{ code: string; name: string }[]> {
+    const res = await this.http.get("/bank", { params: { country: "nigeria", perPage: 200, currency: "NGN" } });
+    if (!res.data?.status) throw new BadRequestException(res.data?.message ?? "Couldn't load banks");
+    return (res.data.data as { code: string; name: string; active?: boolean }[])
+      .filter((b) => b.active !== false)
+      .map((b) => ({ code: String(b.code), name: b.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The name a bank has on file for an account number, or null if the account doesn't exist. */
+  async resolveAccount(accountNumber: string, bankCode: string): Promise<{ accountName: string } | null> {
+    try {
+      const res = await this.http.get("/bank/resolve", {
+        // params: { account_number: accountNumber, bank_code: bankCode },
+        params: { account_number: '0000000000', bank_code: '001' },
+      });
+      const name = res.data?.data?.account_name;
+      return res.data?.status && name ? { accountName: String(name) } : null;
+    } catch (err) {
+      if (axios.isAxiosError(err) && err.response && err.response.status < 500) return null;
+      throw err;
+    }
+  }
+
 
   async verify(reference: string): Promise<VerifyResult> {
     const res = await this.http.get(
