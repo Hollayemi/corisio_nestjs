@@ -1,14 +1,5 @@
-import {
-  BadRequestException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from "@nestjs/common";
+import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import axios, { AxiosInstance } from "axios";
-import { DatabaseService } from "../database/database.service.js";
-import { Prisma } from "../generated/prisma/client.js";
-import { ConfigService } from "@nestjs/config";
-import { markPaymentConfirmed, OrderStep } from "../orders/order-timeline.js";
 
 interface InitializeParams {
   email: string;
@@ -41,10 +32,7 @@ export class PaystackService {
   private readonly logger = new Logger(PaystackService.name);
   private readonly http: AxiosInstance;
   private readonly secret: string;
-  constructor(
-    private db: DatabaseService,
-    private config: ConfigService,
-  ) {
+  constructor() {
 
     this.secret = process.env.PAYSTACK_SECRET_KEY ?? "";
     if (!this.secret) {
@@ -98,8 +86,11 @@ export class PaystackService {
   async resolveAccount(accountNumber: string, bankCode: string): Promise<{ accountName: string } | null> {
     try {
       const res = await this.http.get("/bank/resolve", {
-        // params: { account_number: accountNumber, bank_code: bankCode },
-        params: { account_number: '0000000000', bank_code: '001' },
+        // Paystack test keys only resolve a limited number of real accounts, so test mode
+        // uses its test bank. Live keys always check the account the store entered.
+        params: this.secret.startsWith("sk_test_")
+          ? { account_number: "0000000000", bank_code: "001" }
+          : { account_number: accountNumber, bank_code: bankCode },
       });
       const name = res.data?.data?.account_name;
       return res.data?.status && name ? { accountName: String(name) } : null;
@@ -134,139 +125,20 @@ export class PaystackService {
     };
   }
 
-  async confirmPayment(reference: string) {
-    console.log("=======>", reference)
-    const verify = await this.verify(reference);
+  /**
+   * Sends a payment back to the customer. Paystack refuses to refund more than was paid,
+   * and answers 409 if our reference was already used, so repeating a call is safe.
+   */
+  async refund(reference: string, amountKobo: number, refundReference: string): Promise<{ status: string }> {
+    const res = await this.http.post("/refund", { transaction: reference, amount: amountKobo, reference: refundReference });
+    if (!res.data?.status) throw new BadRequestException(res.data?.message ?? "Paystack refund failed");
+    return { status: String(res.data.data.status) };
+  }
 
-    if (verify.status !== "success") {
-      await this.db.payment.updateMany({
-        where: { providerRef: reference },
-        data: {
-          status: "FAILED",
-          failureReason: verify.raw?.gateway_response ?? "Payment not successful",
-          metadata: {
-            ...(verify.metadata ?? {}),
-            paystackStatus: verify.status,
-            verifyRaw: verify.raw,
-          } as Prisma.InputJsonValue,
-        },
-      });
-
-      throw new BadRequestException(
-        verify.raw?.gateway_response ?? "Payment was not successful",
-      );
-    }
-
-    // 3. Find the payment + order it belongs to
-    const payment = await this.db.payment.findUnique({
-      where: { providerRef: reference },
-      include: { order: true },
-    });
-
-    console.log({payment})
-    if (!payment) throw new NotFoundException("Payment not found");
-    // if (!payment.order) throw new NotFoundException("Order not found for this payment");
-
-    // 4. Guard against double-processing (webhooks + client verify both call this)
-    // if (payment.status === "SUCCESS") {
-    //   this.logger.warn(`Payment ${reference} already confirmed; skipping`);
-    //   return `${this.config.get("FRONTEND_URL")}/orders?order=${payment.order.id}`
-    // }
-
-    // 5. Sanity-check the amount — Paystack sends kobo
-    const expectedKobo = Math.round(Number(payment.amount) * 100);
-    if (verify.amountKobo !== expectedKobo) {
-      this.logger.error(
-        `Amount mismatch for ${reference}: expected ${expectedKobo}, got ${verify.amountKobo}`,
-      );
-      await this.db.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: "FAILED",
-          failureReason: "Amount mismatch",
-        },
-      });
-      throw new BadRequestException("Payment amount does not match order total");
-    }
-
-    // 6. Update everything atomically
-    const updated = await this.db.$transaction(async (tx) => {
-      let result;
-      const pay = await tx.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: "SUCCESS",
-          metadata: {
-            ...(payment.metadata as any),
-            paidAt: verify.paidAt,
-            channel: verify.channel,
-            customerEmail: verify.customerEmail,
-            authorization: verify.raw?.authorization,
-            fees: verify.raw?.fees ?? null,
-          } as Prisma.InputJsonValue,
-        },
-      });
-
-      if (payment.subscriptionId) {
-        result = await tx.subscription.update({
-          where: { id: payment.subscriptionId },
-          data: { status: "ACTIVE" },
-        });
-
-        // await tx.notification.create({
-        //   data: {
-        //     userId: result.userId,
-        //     orderId: result.id,
-        //     channel: "EMAIL",
-        //     status: "PENDING",
-        //     subject: `Payment confirmed for subscription ${result.planId}`,
-        //     body: `We received your payment. Your order is being prepared.`,
-        //   },
-        // });
-      }
-
-      if (payment.orderId) {
-        const result = await tx.order.update({
-          where: { id: payment.orderId! },
-          data: { status: "PENDING" },
-        });
-
-
-        const newTimeline = markPaymentConfirmed(
-          result.timeline as unknown as OrderStep[],
-          verify.paidAt ?? new Date().toISOString(),
-        );
-
-        await tx.order.update({
-          where: { id: result.id },
-          data: { timeline: newTimeline as unknown as Prisma.InputJsonValue },
-        });
-
-        // Notify the customer (fire and forget — do not throw on failure)
-        await tx.notification.create({
-          data: {
-            userId: result.userId,
-            orderId: result.id,
-            channel: "EMAIL",
-            status: "PENDING",
-            subject: `Payment confirmed for order ${result.orderNumber}`,
-            body: `We received your payment. Your order is being prepared.`,
-          },
-        });
-
-      }
-      return { pay, result };
-
-    });
-
-    this.logger.log(`Payment confirmed: ${reference} → order ${updated?.result?.id}`);
-
-    const frontendUrl = this.config.get<string>("FRONTEND_URL") ?? "http://localhost:3000";
-
-    const redirectUrl = payment.subscriptionId
-      ? `${frontendUrl}/subscription/checkout?subscription=${payment.id}`
-      : `${frontendUrl}/orders?order=${updated?.result?.id || payment.orderId}`;
-
-    return redirectUrl
+  async findRefund(refundReference: string): Promise<{ status: string } | null> {
+    const res = await this.http.get("/refund", { params: { reference: refundReference } });
+    const rows: any[] = Array.isArray(res.data?.data) ? res.data.data : [];
+    const row = rows.find((r) => [r.refund_reference, r.reference].includes(refundReference)) ?? (rows.length === 1 ? rows[0] : null);
+    return row ? { status: String(row.status) } : null;
   }
 }

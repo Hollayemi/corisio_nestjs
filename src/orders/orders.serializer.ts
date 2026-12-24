@@ -58,8 +58,33 @@ type OrderWithRelations = Prisma.OrderGetPayload<{
     items: true;
     rating: true;
     returnRequests: { orderBy: { requestedAt: "desc" }; take: 1 };
+    payments: true;
+    refunds: true;
   };
 }>;
+
+/** What the customer needs to pay, track money owed back, and receive the delivery. */
+function paymentAndHandover(o: {
+  status: string;
+  deliveryType: string;
+  paidAt: Date | null;
+  expiresAt: Date | null;
+  deliveryCode: string | null;
+  payments: { status: string; authorizationUrl: string | null; createdAt: Date }[];
+  refunds?: { status: string }[];
+}) {
+  const awaitingPayment = o.status === "PENDING" && !o.paidAt;
+  const open = o.payments.find((p) => p.status === "PENDING" && p.authorizationUrl);
+  const delivering = ["PENDING", "PROCESSING", "OUT_FOR_DELIVERY"].includes(o.status);
+  return {
+    paid: !!o.paidAt,
+    awaitingPayment,
+    expiresAt: awaitingPayment ? (o.expiresAt?.toISOString() ?? null) : null,
+    paymentUrl: awaitingPayment ? (open?.authorizationUrl ?? null) : null,
+    deliveryCode: o.paidAt && delivering && o.deliveryType === "DELIVERY" ? o.deliveryCode : null,
+    refundStatus: o.refunds?.[0]?.status.toLowerCase() ?? null,
+  };
+}
 
 export function serializeOrderSummary(o: {
   id: string;
@@ -113,6 +138,7 @@ export function serializeOrderDetail(o: OrderWithRelations) {
         }
       : null,
     return: computeReturnEligibility(o),
+    ...paymentAndHandover(o),
   };
 }
 type OrderForTracking = Prisma.OrderGetPayload<{
@@ -150,6 +176,7 @@ export function serializeOrderTracking(order: OrderForTracking) {
     deliveryNotes: order.deliveryNotes ?? null,
     receiverName: order.receiverName,
     receiverPhone: order.receiverPhone,
+    ...paymentAndHandover(order),
 
     // Money — customer sees the breakdown
     subtotal: Number(order.subtotal),
