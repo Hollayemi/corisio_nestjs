@@ -22,20 +22,20 @@ export class CartService {
 
   // ─── GET /cart ──────────────────────────────────────────────
 
-  async getCart(userId: string, storeId: string): Promise<ServerCartShape> {
-    const cart = await this.db.cart.findUnique({
-      where: { userId_storeId: { userId, storeId: "dwfe" } },
-      include: { items: true },
+  /** One saved cart per store, which is the shape the web app expects. */
+  async getCart(userId: string, storeId?: string) {
+    const carts = await this.db.cart.findMany({
+      where: { userId, ...(storeId ? { storeId } : {}), items: { some: {} } },
+      include: { items: true, store: { select: { name: true, slug: true, logo: true } } },
     });
 
-    if (!cart) {
-      return {
-        items: [],
-        updatedAt: new Date().toISOString(),
-      };
-    }
-
-    return this.serializeCart(cart);
+    return carts.map((c) => ({
+      storeId: c.storeId,
+      storeName: c.store.name,
+      storeSlug: c.store.slug,
+      storeLogo: c.store.logo,
+      ...this.serializeCart(c),
+    }));
   }
 
   // ─── PUT /cart ──────────────────────────────────────────────

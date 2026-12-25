@@ -6,14 +6,14 @@ import { PaystackWebhookController } from "../payments/paystack-webhook.controll
 import { OrdersService } from "./orders.service.js";
 import { DatabaseService } from "../database/database.service.js";
 import { ConfigService } from "@nestjs/config";
-import { PaystackService } from "../payments/paystack.service.js";
+import { OrderExpiryService } from "./order-expiry.service.js";
 import { AdminOrdersService } from "./admin-orders.service.js";
 import { AdminOrdersController } from "./admin-orders.controller.js";
 
 @Module({
   imports: [PaymentsModule, FinanceModule],
   controllers: [OrdersController, PaystackWebhookController, AdminOrdersController],
-  providers: [OrdersService, DatabaseService, ConfigService, PaystackService, AdminOrdersService],
+  providers: [OrdersService, DatabaseService, ConfigService, AdminOrdersService, OrderExpiryService],
   exports: [OrdersService, AdminOrdersService],
 })
 export class OrdersModule {}

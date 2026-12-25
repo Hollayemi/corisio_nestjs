@@ -8,6 +8,10 @@ export class UpdateSASettingsDto {
   @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
   commissionPercent?: number;
 
+  /** Corisio's cut of each delivery fee paid to the dispatch company, 0-100. New orders only. */
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  dispatchCommissionPercent?: number;
+
   @IsOptional() @IsIn(["immediate", "moderated"])
   productModeration?: "immediate" | "moderated";
 

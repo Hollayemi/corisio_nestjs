@@ -1,6 +1,7 @@
 // src/orders/orders.service.ts
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -21,10 +22,14 @@ import {
 } from "./orders.serializer.js";
 import { DatabaseService } from "../database/database.service.js";
 import { PaystackService } from "../payments/paystack.service.js";
+import { SettlementService } from "../payments/settlement.service.js";
+import { applyRefundResult, flagRefund, NEEDS_ATTENTION } from "../payments/refunds.js";
+import { OrderExpiryService } from "./order-expiry.service.js";
+import { cancelLockedOrder, holdExpiry, lockOrder, type PromoUsage } from "./order-lifecycle.js";
 import { Prisma, PromotionStatus } from "../generated/prisma/client.js";
 import { nextOrderNumber } from "../common/utils/code.util.js";
 import { calculateCommission, effectiveCommissionPercent } from "../finance/commission.js";
-import { buildTimeline, canRate, closeTimeline, markRated } from "./order-timeline.js";
+import { buildTimeline, canRate, markRated } from "./order-timeline.js";
 
 @Injectable()
 export class OrdersService {
@@ -33,6 +38,8 @@ export class OrdersService {
   constructor(
     private db: DatabaseService,
     private paystack: PaystackService,
+    private settlement: SettlementService,
+    private expiry: OrderExpiryService,
     private config: ConfigService,
   ) { }
 
@@ -63,6 +70,24 @@ export class OrdersService {
       addressRow = await this.db.address.findFirst({ where: { id: dto.addressId, userId } });
       if (!addressRow) throw new NotFoundException("Address not found");
       deliveryAddressText = `${addressRow.fullName}, ${addressRow.address}, ${addressRow.region}`;
+    }
+
+    // A new checkout replaces this customer's earlier unpaid one, so a retry
+    // doesn't hold the same stock twice.
+    const unpaid = await this.db.order.findMany({
+      where: { userId, storeId, status: "PENDING", paidAt: null },
+      select: { id: true, placedAt: true, payments: { select: { authorizationUrl: true } } },
+    });
+    // A double tap: the first request is still opening its payment page, so leave it be.
+    if (unpaid.some((o) => Date.now() - o.placedAt.getTime() < 60_000 && !o.payments.some((p) => p.authorizationUrl))) {
+      throw new ConflictException("Your order is already being placed. Give it a moment.");
+    }
+    for (const o of unpaid) {
+      if (await this.expiry.release(o.id, "Replaced by a new checkout")) continue;
+      const current = await this.db.order.findUnique({ where: { id: o.id }, select: { paidAt: true } });
+      if (current?.paidAt) {
+        throw new ConflictException("Your earlier order was just paid. Check your orders before buying again.");
+      }
     }
 
     // ── 3. Products (scoped to store) ──
@@ -279,13 +304,6 @@ export class OrdersService {
 
     // ── 6. Delivery + totals ──
     const FLAT_DELIVERY = Number(this.config.get("DELIVERY_FEE") ?? 2500);
-    let deliveryFee = isDelivery ? FLAT_DELIVERY : 0;
-    if (deliveryWaived) deliveryFee = 0;
-
-    const total = Math.max(0, subtotal - roundedDiscount + deliveryFee);
-
-    // ── 7. Order number ──
-    const orderNumber = await nextOrderNumber(this.db, storeId, store.orderPrefix ?? "ORD");
 
     // Corisio's commission is worked out now and stored on the order, so later rate changes
     // never rewrite what this order was charged.
@@ -294,6 +312,30 @@ export class OrdersService {
       roundedDiscount,
       await effectiveCommissionPercent(this.db, store),
     );
+
+    // A store pays for the delivery it gives away, so the order has to cover it. Otherwise
+    // the dispatch company would be paid money that nobody paid in.
+    if (deliveryWaived && isDelivery && subtotal - roundedDiscount - Number(commission.amount) < FLAT_DELIVERY) {
+      if (promo?.discountType === "FREE_DELIVERY") {
+        throw new BadRequestException(
+          "This order is too small for free delivery. Add a few more items to use this code.",
+        );
+      }
+      deliveryWaived = false;
+    }
+    let deliveryFee = isDelivery ? FLAT_DELIVERY : 0;
+    if (deliveryWaived) deliveryFee = 0;
+
+    const total = Math.max(0, subtotal - roundedDiscount + deliveryFee);
+
+    // ── 7. Order number ──
+    const orderNumber = await nextOrderNumber(this.db, storeId, store.orderPrefix ?? "ORD");
+
+    // The dispatch company is owed the normal fee even when a store's promo made delivery free.
+    const dispatchFee = isDelivery ? new Prisma.Decimal(FLAT_DELIVERY) : null;
+    const cutPercent = (await this.db.platformSettings.findUnique({ where: { id: "platform" }, select: { dispatchCommissionPercent: true } }))
+      ?.dispatchCommissionPercent;
+    const dispatchCommission = dispatchFee?.mul(cutPercent ?? 0).div(100).toDecimalPlaces(2) ?? null;
 
     // ── 8. Transaction ──
     const order = await this.db.$transaction(async (tx) => {
@@ -310,7 +352,10 @@ export class OrdersService {
           total: new Prisma.Decimal(total),
           commissionRate: commission.rate,
           commissionAmount: commission.amount,
+          dispatchFee,
+          dispatchCommission,
           status: "PENDING",
+          expiresAt: holdExpiry(),
           type: "SHOP",
           deliveryType: isDelivery ? "DELIVERY" : "PICKUP",
           receiverName: addressRow?.fullName ?? user.name,
@@ -327,18 +372,19 @@ export class OrdersService {
         },
       });
 
-      // Stock decrements + stock movements
-      for (const line of lineItems) {
-        if (line.variantId) {
-          await tx.productVariant.update({
-            where: { id: line.variantId },
-            data: { stock: { decrement: line.quantity } },
-          });
-        } else {
-          await tx.product.update({
-            where: { id: line.productId },
-            data: { stock: { decrement: line.quantity } },
-          });
+      // Take stock only if it is still there: the check above can be stale by now, and
+      // two buyers must not both get the last one. Sorted so concurrent orders can't deadlock.
+      const sorted = [...lineItems].sort((a, b) =>
+        `${a.productId}:${a.variantId}`.localeCompare(`${b.productId}:${b.variantId}`),
+      );
+      for (const line of sorted) {
+        const where = { id: line.variantId ?? line.productId, stock: { gte: line.quantity } };
+        const data = { stock: { decrement: line.quantity } };
+        const taken = line.variantId
+          ? await tx.productVariant.updateMany({ where, data })
+          : await tx.product.updateMany({ where, data });
+        if (taken.count === 0) {
+          throw new BadRequestException(`${line.productName} just sold out. Please update your cart.`);
         }
         await tx.stockMovement.create({
           data: {
@@ -378,43 +424,29 @@ export class OrdersService {
         });
       }
 
-      // Clear this store's cart
-      const cart = await tx.cart.findUnique({
-        where: { userId_storeId: { userId, storeId } },
-      });
-      if (cart) {
-        await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+      if (promosUsed.size) {
+        const usage: PromoUsage = [...promosUsed].map(([promotionId, contribution]) => ({
+          promotionId,
+          discount: contribution.toFixed(2),
+          sales: total.toFixed(2),
+        }));
+        await tx.order.update({ where: { id: created.id }, data: { promoUsage: usage } });
       }
 
       return created;
     });
 
-    // ── 9. Payment init ──
+    // ── 9. Payment row first, so a fast webhook always finds it ──
     const reference = `${orderNumber}-${Date.now()}`;
     const amountKobo = Math.round(total * 100);
 
-    let init;
-    try {
-      init = await this.paystack.initialize({
-        email: user.email,
-        amountKobo,
-        reference,
-        callbackUrl: `${this.config.get("API_URL")}/payments/verify?orderId=${order.id}`,
-        metadata: { orderId: order.id, orderNumber, userId, storeId },
-      });
-    } catch (err: any) {
-      this.logger.error(`Paystack init failed: ${err.message}`);
-      throw new BadRequestException("Could not start payment. Please try again.");
-    }
-
-    // ── 10. Payment row ──
-    await this.db.payment.create({
+    const payment = await this.db.payment.create({
       data: {
         storeId,
         orderId: order.id,
         userId,
         provider: "PAYSTACK",
-        providerRef: init.reference,
+        providerRef: reference,
         amount: new Prisma.Decimal(total),
         currency: store.currency ?? "NGN",
         status: "PENDING",
@@ -430,6 +462,37 @@ export class OrdersService {
       },
     });
 
+    // ── 10. Payment init ──
+    let init;
+    try {
+      init = await this.paystack.initialize({
+        email: user.email,
+        amountKobo,
+        reference,
+        callbackUrl: `${this.config.get("API_URL")}/payments/verify?orderId=${order.id}`,
+        metadata: { orderId: order.id, orderNumber, userId, storeId },
+      });
+    } catch (err: any) {
+      this.logger.error(`Paystack init failed: ${err.message}`);
+      // No payment page means no way to pay: give the stock back now.
+      await this.db.$transaction(async (tx) => {
+        const locked = await lockOrder(tx, order.id);
+        if (locked.status === "PENDING") await cancelLockedOrder(tx, locked, "Payment could not be started");
+      });
+      throw new BadRequestException("Could not start payment. Please try again.");
+    }
+
+    await this.db.payment.update({
+      where: { id: payment.id },
+      data: { authorizationUrl: init.authorizationUrl, accessCode: init.accessCode },
+    });
+
+    // Never hand out a payment link for an order that was cancelled in the meantime.
+    const current = await this.db.order.findUniqueOrThrow({ where: { id: order.id }, select: { status: true } });
+    if (current.status !== "PENDING") {
+      throw new ConflictException("This checkout was replaced. Please try again.");
+    }
+
     return {
       id: order.id,
       orderNumber,
@@ -442,6 +505,7 @@ export class OrdersService {
       },
       deliveryFee,
       total,
+      expiresAt: order.expiresAt?.toISOString() ?? null,
       payment: {
         reference: init.reference,
         authorizationUrl: init.authorizationUrl,
@@ -465,63 +529,37 @@ export class OrdersService {
     if (payment.status === "SUCCESS") {
       return { status: "SUCCESS", orderId: payment.orderId };
     }
-
-    const result = await this.paystack.verify(reference);
-
-    if (result.status === "success") {
-      await this.db.$transaction(async (tx) => {
-        await tx.payment.update({
-          where: { id: payment.id },
-          data: {
-            status: "SUCCESS",
-            channel: result.channel,
-            paidAt: result.paidAt ? new Date(result.paidAt) : new Date(),
-          },
-        });
-        await tx.order.update({
-          where: { id: payment.orderId! },
-          data: { status: "PROCESSING" },        // paid → ready for store to pack
-        });
-      });
-      return { status: "SUCCESS", orderId: payment.orderId };
+    if (payment.status === "REFUNDED") {
+      return { status: "REFUNDED", orderId: payment.orderId };
     }
 
-    if (result.status === "failed" || result.status === "abandoned") {
-      await this.db.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: "FAILED",
-          failureReason: result.raw?.gateway_response ?? result.status,
-        },
-      });
-    }
-    return { status: result.status.toUpperCase(), orderId: payment.orderId };
+    const { providerStatus } = await this.settlement.verifyAndSettle(reference);
+    return { status: providerStatus.toUpperCase(), orderId: payment.orderId };
   }
 
   async handleWebhook(event: any) {
     this.logger.log(`Paystack webhook: ${event.event}`);
-    if (event.event !== "charge.success") return;
 
-    const reference: string = event.data.reference;
-    const payment = await this.db.payment.findUnique({
-      where: { providerRef: reference },
-    });
-    if (!payment || payment.status === "SUCCESS") return;
-
-    const paidAt = event.data.paid_at
-      ? new Date(event.data.paid_at)
-      : new Date();
-
-    await this.db.$transaction(async (tx) => {
-      await tx.payment.update({
-        where: { id: payment.id },
-        data: { status: "SUCCESS", channel: event.data.channel, paidAt },
+    if (event.event === "charge.success") {
+      await this.settlement.settle(event.data.reference, {
+        status: "success",
+        amountKobo: event.data.amount,
+        channel: event.data.channel,
+        paidAt: event.data.paid_at,
       });
-      await tx.order.update({
-        where: { id: payment.orderId! },
-        data: { status: "PROCESSING" },
+    } else if (event.event === "refund.processed" || event.event === "refund.failed") {
+      await applyRefundResult(this.db, event.data.transaction_reference, {
+        status: event.event === "refund.processed" ? "PROCESSED" : "FAILED",
+        refundReference: event.data.refund_reference,
+        amountKobo: Number(event.data.amount) || null,
       });
-    });
+    } else if (event.event === "refund.needs-attention") {
+      const payment = await this.db.payment.findUnique({
+        where: { providerRef: event.data.transaction_reference },
+        include: { refund: true },
+      });
+      if (payment?.refund) await flagRefund(this.db, payment.refund.id, NEEDS_ATTENTION);
+    }
   }
 
   // ────────────────────────────────────────────────────────────
@@ -573,6 +611,8 @@ export class OrdersService {
     items: true,
     rating: true,
     returnRequests: { orderBy: { requestedAt: "desc" as const }, take: 1 },
+    payments: { orderBy: { createdAt: "desc" as const } },
+    refunds: true,
   };
 
   async findOne(userId: string, id: string, storeId?: string) {
@@ -610,52 +650,15 @@ export class OrdersService {
       );
     }
 
-    const timeline = readTimeline(order.timeline);
-    const shipped = timeline.some(
-      (s) => s.stepId === "OUT_FOR_DELIVERY" && s.state === "DONE",
-    );
-    if (shipped) {
-      throw new BadRequestException(
-        "Order already out for delivery and cannot be cancelled",
-      );
-    }
-
     const updated = await this.db.$transaction(async (tx) => {
-      for (const item of order.items) {
-        if (item.variantId) {
-          await tx.productVariant.update({
-            where: { id: item.variantId },
-            data: { stock: { increment: item.quantity } },
-          });
-        } else {
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { increment: item.quantity } },
-          });
-        }
-        await tx.stockMovement.create({
-          data: {
-            storeId: order.storeId,                 // ← tenant FK
-            productId: item.productId,
-            delta: item.quantity,
-            reason: "cancel",
-            reference: id,
-          },
-        });
+      const locked = await lockOrder(tx, id);
+      if (locked.status !== "PENDING") {
+        throw new BadRequestException(
+          `Cannot cancel an order that is ${toFrontendStatus(locked.status)}`,
+        );
       }
-
-      const newTimeline = closeTimeline(timeline, `Order cancelled: ${dto.reason}`);
-
-      return tx.order.update({
-        where: { id },
-        data: {
-          status: "CANCELLED",
-          cancelledAt: new Date(),
-          cancelReason: dto.reason,
-          timeline: newTimeline as unknown as Prisma.InputJsonValue,
-        },
-        include: this.detailInclude,
-      });
+      await cancelLockedOrder(tx, locked, dto.reason);
+      return tx.order.findUniqueOrThrow({ where: { id }, include: this.detailInclude });
     });
 
     return serializeOrderDetail(updated);

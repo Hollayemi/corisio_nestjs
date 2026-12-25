@@ -3,6 +3,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { PaymentStatus } from "../../generated/prisma/enums.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { PaystackService } from "../../payments/paystack.service.js";
+import { SettlementService } from "../../payments/settlement.service.js";
 import { AuditService } from "../audit/audit.service.js";
 import type { AuditContext } from "../decorators/audit-context.decorator.js";
 import { dateRange, iso, num, pageArgs, paged, parseSort } from "../common/helpers.js";
@@ -44,6 +45,7 @@ export class SAPaymentsService {
   constructor(
     private db: DatabaseService,
     private paystack: PaystackService,
+    private settlement: SettlementService,
     private audit: AuditService,
   ) {}
 
@@ -146,9 +148,12 @@ export class SAPaymentsService {
     }
 
     if (providerOk) {
-      if (payment.status !== PaymentStatus.SUCCESS) {
-        await this.paystack.confirmPayment(payment.providerRef);
-      }
+      await this.settlement.settle(payment.providerRef, {
+        status: provider.status,
+        amountKobo: provider.amountKobo,
+        channel: provider.channel,
+        paidAt: provider.paidAt,
+      });
       await this.db.payment.updateMany({
         where: { id, paidAt: null },
         data: {

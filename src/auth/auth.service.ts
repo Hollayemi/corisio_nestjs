@@ -112,6 +112,8 @@ export class AuthService {
     if (user.role === Role.SUPER_ADMIN || user.role === Role.SUPPORT) {
       return "/admin";
     }
+    if (user.role === Role.DISPATCHER) return "/dispatch";
+    if (user.role === Role.RIDER) return "/dispatch/rider";
     if (user.pendingAccountType === SignupAccountType.STORE_OWNER) {
       return "/store/setup";
     }

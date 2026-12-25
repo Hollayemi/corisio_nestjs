@@ -6,6 +6,8 @@ import { FinanceModule } from "../finance/finance.module.js";
 import { VerificationModule } from "../verification/verification.module.js";
 import { SAPayoutsController } from "./payouts/payouts.controller.js";
 import { SAPayoutsService } from "./payouts/payouts.service.js";
+import { SADispatchController, SADispatchService } from "./dispatch/dispatch.js";
+import { SARefundsController, SARefundsService } from "./refunds/refunds.js";
 import { AuditService } from "./audit/audit.service.js";
 import { SANotifier } from "./common/notifier.service.js";
 import { PermissionsGuard } from "./guards/permissions.guard.js";
@@ -47,6 +49,8 @@ import { SAUsersService } from "./users/users.service.js";
     SAOrdersController,
     SAPaymentsController,
     SAPayoutsController,
+    SARefundsController,
+    SADispatchController,
     SASettingsController,
     SAActivityController,
   ],
@@ -63,6 +67,8 @@ import { SAUsersService } from "./users/users.service.js";
     SAOrdersService,
     SAPaymentsService,
     SAPayoutsService,
+    SARefundsService,
+    SADispatchService,
     SASettingsService,
     SAActivityService,
   ],

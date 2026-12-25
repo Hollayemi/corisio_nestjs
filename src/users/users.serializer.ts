@@ -7,6 +7,7 @@ export type UserRow = {
   phone: string | null;
   image: string | null;
   role: string;
+  dispatchOwner?: boolean;
   emailVerified: Date | null;
   pendingAccountType: string | null;
   createdAt: Date;
@@ -35,6 +36,7 @@ export function serializeUserProfile(u: UserRow, memberships?: any[]) {
     role: u.role,
     // Platform staff only: what the admin UI may show. The API re-checks every request.
     permissions: isPlatformStaff(u.role) ? permissionsForRole(u.role) : undefined,
+    dispatchOwner: u.role === "DISPATCHER" ? u.dispatchOwner : undefined,
     pendingAccountType: u.pendingAccountType,
     emailVerified: u.emailVerified?.toISOString() ?? null,
     createdAt: u.createdAt.toISOString(),

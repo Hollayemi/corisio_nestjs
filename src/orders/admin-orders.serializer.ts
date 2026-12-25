@@ -35,11 +35,22 @@ export function lowercasePaymentStatus(s: PaymentStatus): string {
   return s.toLowerCase();
 }
 
-export function allowedNextStatuses(current: OrderStatus): OrderStatus[] {
-  return ALLOWED_NEXT[current] ?? [];
+/**
+ * What STORE staff may move an order to. Unpaid orders can't move at all, and once a
+ * delivery order is packed it belongs to the dispatch desk.
+ */
+export function allowedNextStatuses(
+  current: OrderStatus,
+  order: { paid: boolean; deliveryType: string },
+): OrderStatus[] {
+  if (!order.paid) return [];
+  const next = ALLOWED_NEXT[current] ?? [];
+  return order.deliveryType === "DELIVERY" ? next.filter((s) => s === "PROCESSING") : next;
 }
 
-export function canCancel(current: OrderStatus): boolean {
+export function canCancel(current: OrderStatus, deliveryType?: string, paid = true): boolean {
+  // Goods are with the rider: dispatch must record a failed attempt first.
+  if (current === "OUT_FOR_DELIVERY" && deliveryType === "DELIVERY" && paid) return false;
   return !TERMINAL.includes(current);
 }
 
@@ -165,7 +176,10 @@ export function serializeOrderDetail(order: OrderForDetail) {
 
   const itemsCount = order.items.reduce((sum, i) => sum + i.quantity, 0);
 
-  const next = allowedNextStatuses(order.status);
+  const next = allowedNextStatuses(order.status, {
+    paid: !!order.paidAt || order.payments.some((p) => p.status === "SUCCESS"),
+    deliveryType: order.deliveryType,
+  });
 
   return {
     id: order.id,
@@ -196,7 +210,7 @@ export function serializeOrderDetail(order: OrderForDetail) {
     total: Number(order.total),
 
     allowedNextStatuses: next,
-    canCancel: canCancel(order.status),
+    canCancel: canCancel(order.status, order.deliveryType, !!order.paidAt || order.payments.some((p) => p.status === "SUCCESS")),
     cancellation:
       order.status === "CANCELLED" && order.cancelledAt
         ? {
