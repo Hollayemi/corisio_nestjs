@@ -107,6 +107,21 @@ export class DispatchService {
     return { orders: rows.map(view), counts };
   }
 
+  async overview() {
+    // Midnight in Lagos (UTC+1, no daylight saving).
+    const lagos = new Date(Date.now() + 3_600_000);
+    const today = new Date(Date.UTC(lagos.getUTCFullYear(), lagos.getUTCMonth(), lagos.getUTCDate()) - 3_600_000);
+    const count = (where: Prisma.OrderWhereInput) => this.db.order.count({ where: { AND: [DELIVERABLE, where] } });
+    const [toAssign, assigned, out, deliveredToday, activeRiders] = await Promise.all([
+      count(VIEWS.to_assign),
+      count(VIEWS.assigned),
+      count(VIEWS.out),
+      count({ status: "DELIVERED", deliveredAt: { gte: today } }),
+      this.db.rider.count({ where: { isActive: true } }),
+    ]);
+    return { toAssign, assigned, out, deliveredToday, activeRiders };
+  }
+
   async riderOrders(userId: string) {
     const rider = await this.riderFor(userId);
     const rows = await this.db.order.findMany({
@@ -316,32 +331,6 @@ export class DispatchService {
       await this.log(tx, actor.id, "dispatch.rider_create", "Rider", rider.id);
     }, { timeout: 15_000 });
     return this.riders();
-  }
-
-  async createDispatcher(dto: CreateStaffDto, actor: Actor) {
-    const user = await this.db.$transaction(async (tx) => {
-      const u = await this.newAccount(tx, dto, Role.DISPATCHER);
-      await this.log(tx, actor.id, "dispatch.dispatcher_create", "User", u.id);
-      return u;
-    }, { timeout: 15_000 });
-    return { id: user.id, name: user.name, email: user.email };
-  }
-
-  async dispatchers() {
-    return this.db.user.findMany({
-      where: { role: Role.DISPATCHER },
-      select: { id: true, name: true, email: true, phone: true, isActive: true },
-      orderBy: [{ isActive: "desc" }, { createdAt: "asc" }],
-    });
-  }
-
-  async setDispatcherActive(userId: string, isActive: boolean, actor: Actor) {
-    await this.db.$transaction(async (tx) => {
-      const changed = await tx.user.updateMany({ where: { id: userId, role: Role.DISPATCHER }, data: { isActive } });
-      if (!changed.count) throw new NotFoundException("Dispatcher not found");
-      await this.log(tx, actor.id, isActive ? "dispatch.dispatcher_enable" : "dispatch.dispatcher_disable", "User", userId);
-    });
-    return this.dispatchers();
   }
 
   /** Switching a rider off signs them out and frees anything they haven't picked up. */

@@ -20,4 +20,4 @@ function hasRole(...roles: Role[]): Type<CanActivate> {
 /** The dispatch desk. Super admins may enter too, to set up the first dispatcher. */
 export const DeskOnly = () => applyDecorators(UseGuards(JwtAuthGuard, hasRole(Role.DISPATCHER, Role.SUPER_ADMIN)));
 export const RiderOnly = () => applyDecorators(UseGuards(JwtAuthGuard, hasRole(Role.RIDER)));
-export const SuperAdminOnly = () => UseGuards(hasRole(Role.SUPER_ADMIN));
+export const DispatcherOnly = () => applyDecorators(UseGuards(JwtAuthGuard, hasRole(Role.DISPATCHER)));

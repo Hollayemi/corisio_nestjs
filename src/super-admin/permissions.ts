@@ -28,6 +28,8 @@ export const PERMISSIONS = {
   settingsView: "settings.view",
   settingsManage: "settings.manage",
   auditView: "audit.view",
+  dispatchView: "dispatch.view",
+  dispatchManage: "dispatch.manage",
 } as const;
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -56,10 +58,11 @@ export const ROLE_PERMISSIONS: Partial<Record<Role, readonly Permission[]>> = {
     P.overviewView, P.usersView, P.usersManage, P.storeOwnersView, P.storeOwnersManage,
     P.storesView, P.storesManage, P.productsView, P.productsModerate, P.categoriesManage,
     P.ordersView, P.paymentsView, P.payoutsView, P.refundsView, P.settingsView, P.auditView,
+    P.dispatchView, P.dispatchManage,
   ],
   [Role.FINANCE]: [
     P.overviewView, P.ordersView, P.paymentsView, P.paymentsVerify, P.payoutsView, P.payoutsManage,
-    P.refundsView, P.refundsManage,
+    P.refundsView, P.refundsManage, P.dispatchView,
   ],
   [Role.SUPPORT]: [P.overviewView, P.usersView, P.storeOwnersView, P.storesView, P.ordersView],
   [Role.MODERATOR]: [

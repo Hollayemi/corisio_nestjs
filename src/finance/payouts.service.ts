@@ -146,7 +146,7 @@ export class PayoutsService {
     const [orders, total] = await Promise.all([
       this.db.order.findMany({
         where, orderBy: { placedAt: "desc" }, skip: (page - 1) * perPage, take: perPage,
-        select: { id: true, orderNumber: true, placedAt: true, total: true, status: true, commissionRate: true, commissionAmount: true },
+        select: { id: true, orderNumber: true, placedAt: true, total: true, status: true, commissionRate: true, commissionAmount: true, dispatchFee: true },
       }),
       this.db.order.count({ where }),
     ]);
@@ -172,7 +172,8 @@ export class PayoutsService {
         // Orders placed before commissions were recorded have no figure; say so instead of guessing.
         commissionPercent: o.commissionRate === null ? null : Number(o.commissionRate),
         commission: o.commissionAmount === null ? null : Number(o.commissionAmount),
-        net: o.commissionAmount === null ? null : Number(o.total.minus(o.commissionAmount)),
+        deliveryFee: o.dispatchFee === null ? null : Number(o.dispatchFee),
+        net: o.commissionAmount === null ? null : Number(o.total.minus(o.commissionAmount).minus(o.dispatchFee ?? ZERO)),
         status,
       };
     });

@@ -11,6 +11,7 @@ type Row = Prisma.PlatformSettingsGetPayload<object>;
 
 const out = (s: Row) => ({
   commissionPercent: num(s.commissionPercent),
+  dispatchCommissionPercent: num(s.dispatchCommissionPercent),
   productModeration: s.productModeration.toLowerCase() as "immediate" | "moderated",
   fulfilmentMethods: s.fulfilmentMethods.map((m) => m.toLowerCase()) as ("pickup" | "delivery")[],
   minWithdrawal: s.minWithdrawal === null ? null : num(s.minWithdrawal),
@@ -40,6 +41,10 @@ export class SASettingsService {
 
     if (dto.commissionPercent !== undefined && dto.commissionPercent !== num(before.commissionPercent)) {
       data.commissionPercent = new Prisma.Decimal(dto.commissionPercent);
+      changed = true;
+    }
+    if (dto.dispatchCommissionPercent !== undefined && dto.dispatchCommissionPercent !== num(before.dispatchCommissionPercent)) {
+      data.dispatchCommissionPercent = new Prisma.Decimal(dto.dispatchCommissionPercent);
       changed = true;
     }
     if (dto.productModeration !== undefined) {

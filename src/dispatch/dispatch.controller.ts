@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
 import { CurrentUser } from "../common/decorator/current-user.decorator.js";
 import { AssignRiderDto, ConfirmDeliveryDto, CreateStaffDto, ListDispatchDto, ReasonDto, UpdateRiderDto } from "./dispatch.dto.js";
-import { DeskOnly, RiderOnly, SuperAdminOnly } from "./dispatch.guard.js";
+import { DeskOnly, RiderOnly } from "./dispatch.guard.js";
 import { DispatchService } from "./dispatch.service.js";
 
 type User = { id: string; role: string };
@@ -38,6 +38,11 @@ export class RiderController {
 @Controller("dispatch")
 export class DeskController {
   constructor(private dispatch: DispatchService) {}
+
+  @Get("overview")
+  async overview() {
+    return { message: "OK", data: await this.dispatch.overview() };
+  }
 
   @Get("orders")
   async board(@Query() q: ListDispatchDto) {
@@ -82,23 +87,5 @@ export class DeskController {
   @Patch("riders/:id")
   async updateRider(@Param("id") id: string, @Body() dto: UpdateRiderDto, @CurrentUser() user: User) {
     return { message: "Rider updated", data: await this.dispatch.setRiderActive(id, dto.isActive, user) };
-  }
-
-  @Get("dispatchers")
-  @SuperAdminOnly()
-  async dispatchers() {
-    return { message: "OK", data: await this.dispatch.dispatchers() };
-  }
-
-  @Patch("dispatchers/:id")
-  @SuperAdminOnly()
-  async updateDispatcher(@Param("id") id: string, @Body() dto: UpdateRiderDto, @CurrentUser() user: User) {
-    return { message: "Dispatcher updated", data: await this.dispatch.setDispatcherActive(id, dto.isActive, user) };
-  }
-
-  @Post("dispatchers")
-  @SuperAdminOnly()
-  async createDispatcher(@Body() dto: CreateStaffDto, @CurrentUser() user: User) {
-    return { message: "Dispatcher added", data: await this.dispatch.createDispatcher(dto, user) };
   }
 }

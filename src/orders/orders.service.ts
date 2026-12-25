@@ -304,13 +304,6 @@ export class OrdersService {
 
     // ── 6. Delivery + totals ──
     const FLAT_DELIVERY = Number(this.config.get("DELIVERY_FEE") ?? 2500);
-    let deliveryFee = isDelivery ? FLAT_DELIVERY : 0;
-    if (deliveryWaived) deliveryFee = 0;
-
-    const total = Math.max(0, subtotal - roundedDiscount + deliveryFee);
-
-    // ── 7. Order number ──
-    const orderNumber = await nextOrderNumber(this.db, storeId, store.orderPrefix ?? "ORD");
 
     // Corisio's commission is worked out now and stored on the order, so later rate changes
     // never rewrite what this order was charged.
@@ -319,6 +312,30 @@ export class OrdersService {
       roundedDiscount,
       await effectiveCommissionPercent(this.db, store),
     );
+
+    // A store pays for the delivery it gives away, so the order has to cover it. Otherwise
+    // the dispatch company would be paid money that nobody paid in.
+    if (deliveryWaived && isDelivery && subtotal - roundedDiscount - Number(commission.amount) < FLAT_DELIVERY) {
+      if (promo?.discountType === "FREE_DELIVERY") {
+        throw new BadRequestException(
+          "This order is too small for free delivery. Add a few more items to use this code.",
+        );
+      }
+      deliveryWaived = false;
+    }
+    let deliveryFee = isDelivery ? FLAT_DELIVERY : 0;
+    if (deliveryWaived) deliveryFee = 0;
+
+    const total = Math.max(0, subtotal - roundedDiscount + deliveryFee);
+
+    // ── 7. Order number ──
+    const orderNumber = await nextOrderNumber(this.db, storeId, store.orderPrefix ?? "ORD");
+
+    // The dispatch company is owed the normal fee even when a store's promo made delivery free.
+    const dispatchFee = isDelivery ? new Prisma.Decimal(FLAT_DELIVERY) : null;
+    const cutPercent = (await this.db.platformSettings.findUnique({ where: { id: "platform" }, select: { dispatchCommissionPercent: true } }))
+      ?.dispatchCommissionPercent;
+    const dispatchCommission = dispatchFee?.mul(cutPercent ?? 0).div(100).toDecimalPlaces(2) ?? null;
 
     // ── 8. Transaction ──
     const order = await this.db.$transaction(async (tx) => {
@@ -335,6 +352,8 @@ export class OrdersService {
           total: new Prisma.Decimal(total),
           commissionRate: commission.rate,
           commissionAmount: commission.amount,
+          dispatchFee,
+          dispatchCommission,
           status: "PENDING",
           expiresAt: holdExpiry(),
           type: "SHOP",
