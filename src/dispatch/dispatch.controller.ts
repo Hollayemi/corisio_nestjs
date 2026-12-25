@@ -40,13 +40,23 @@ export class DeskController {
   constructor(private dispatch: DispatchService) {}
 
   @Get("overview")
-  async overview() {
-    return { message: "OK", data: await this.dispatch.overview() };
+  async overview(@CurrentUser() user: User) {
+    return { message: "OK", data: await this.dispatch.overview(user) };
   }
 
   @Get("orders")
-  async board(@Query() q: ListDispatchDto) {
-    return { message: "OK", data: await this.dispatch.board(q) };
+  async board(@Query() q: ListDispatchDto, @CurrentUser() user: User) {
+    return { message: "OK", data: await this.dispatch.board(q, user) };
+  }
+
+  @Post("orders/:id/claim")
+  async claim(@Param("id") id: string, @CurrentUser() user: User) {
+    return { message: "The delivery is yours", data: await this.dispatch.claim(id, user) };
+  }
+
+  @Post("orders/:id/release")
+  async release(@Param("id") id: string, @CurrentUser() user: User) {
+    return { message: "Given back", data: await this.dispatch.release(id, user) };
   }
 
   @Post("orders/:id/assign")
@@ -75,8 +85,8 @@ export class DeskController {
   }
 
   @Get("riders")
-  async riders() {
-    return { message: "OK", data: await this.dispatch.riders() };
+  async riders(@CurrentUser() user: User) {
+    return { message: "OK", data: await this.dispatch.riders(user) };
   }
 
   @Post("riders")

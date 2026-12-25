@@ -1,6 +1,6 @@
 import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from "class-validator";
 
-export const DISPATCH_VIEWS = ["to_assign", "assigned", "out", "delivered"] as const;
+export const DISPATCH_VIEWS = ["open", "to_assign", "assigned", "out", "delivered"] as const;
 export type DispatchView = (typeof DISPATCH_VIEWS)[number];
 
 export class ListDispatchDto {

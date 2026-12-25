@@ -14,16 +14,23 @@ export const MAX_CODE_ATTEMPTS = 5;
 /** Delivery is paid for up front, so only paid delivery orders ever reach dispatch. */
 const DELIVERABLE: Prisma.OrderWhereInput = { deliveryType: "DELIVERY", paidAt: { not: null } };
 
-const VIEWS: Record<DispatchView, Prisma.OrderWhereInput> = {
-  to_assign: { status: { in: ["PENDING", "PROCESSING"] }, riderId: null },
-  assigned: { status: { in: ["PENDING", "PROCESSING"] }, riderId: { not: null } },
-  out: { status: "OUT_FOR_DELIVERY" },
-  delivered: { status: "DELIVERED", riderId: { not: null } },
-};
+const UNPICKED = { in: ["PENDING", "PROCESSING"] } satisfies Prisma.EnumOrderStatusFilter;
+
+/** Paid deliveries nobody has taken yet. Every company sees these. */
+const OPEN: Prisma.OrderWhereInput = { dispatchCompanyId: null, status: UNPICKED };
+
+/** What one company sees. Apart from the open ones, only its own orders. */
+const views = (dispatchCompanyId: string): Record<DispatchView, Prisma.OrderWhereInput> => ({
+  open: OPEN,
+  to_assign: { dispatchCompanyId, status: UNPICKED, riderId: null },
+  assigned: { dispatchCompanyId, status: UNPICKED, riderId: { not: null } },
+  out: { dispatchCompanyId, status: "OUT_FOR_DELIVERY" },
+  delivered: { dispatchCompanyId, status: "DELIVERED" },
+});
 
 const INCLUDE = {
   store: { select: { name: true, phone: true, location: { select: { address: true, region: true, latitude: true, longitude: true } } } },
-  address: { select: { latitude: true, longitude: true } },
+  address: { select: { latitude: true, longitude: true, region: true } },
   items: { select: { productName: true, variantLabel: true, quantity: true } },
   rider: { select: { id: true, user: { select: { name: true, phone: true } } } },
 } satisfies Prisma.OrderInclude;
@@ -31,6 +38,7 @@ const INCLUDE = {
 /** Only what's needed to move a parcel: no prices, no email, and never the delivery code. */
 const view = (o: Prisma.OrderGetPayload<{ include: typeof INCLUDE }>) => ({
   id: o.id,
+  area: o.address?.region ?? null,
   orderNumber: o.orderNumber,
   status: o.status.toLowerCase(),
   readyForPickup: o.status === "PROCESSING",
@@ -60,6 +68,13 @@ const view = (o: Prisma.OrderGetPayload<{ include: typeof INCLUDE }>) => ({
   codeLocked: o.deliveryCodeAttempts >= MAX_CODE_ATTEMPTS,
 });
 
+/** An open order shows where it's going, not who to. Those details come with taking it. */
+const openView = (o: Prisma.OrderGetPayload<{ include: typeof INCLUDE }>) => ({
+  ...view(o),
+  receiver: null,
+  failureReason: null,
+});
+
 type Actor = { id: string; role: string };
 
 @Injectable()
@@ -71,9 +86,18 @@ export class DispatchService {
 
   // ─── Reading ─────────────────────────────────────────────
 
-  async board(q: ListDispatchDto) {
+  /** The dispatcher's own company. Read from the database, so switching it off takes effect at once. */
+  private async companyOf(actor: Actor) {
+    const user = await this.db.user.findUnique({ where: { id: actor.id }, select: { dispatchCompany: true } });
+    if (!user?.dispatchCompany?.isActive) throw new ForbiddenException("Your dispatch company account isn't active");
+    return user.dispatchCompany;
+  }
+
+  async board(q: ListDispatchDto, actor: Actor) {
+    const VIEWS = views((await this.companyOf(actor)).id);
     const s = q.search?.trim();
     const current = q.view ?? "to_assign";
+    const match = (field: string) => ({ [field]: { contains: s, mode: "insensitive" } });
     const rows = await this.db.order.findMany({
       where: {
         AND: [
@@ -82,10 +106,10 @@ export class DispatchService {
           s
             ? {
                 OR: [
-                  { orderNumber: { contains: s, mode: "insensitive" } },
-                  { receiverName: { contains: s, mode: "insensitive" } },
-                  { receiverPhone: { contains: s } },
+                  match("orderNumber"),
                   { store: { name: { contains: s, mode: "insensitive" } } },
+                  // Customers can't be searched for until the order is yours.
+                  ...(current === "open" ? [] : [match("receiverName"), match("receiverPhone")]),
                 ],
               }
             : {},
@@ -104,32 +128,78 @@ export class DispatchService {
         ]),
       ),
     ) as Record<DispatchView, number>;
-    return { orders: rows.map(view), counts };
+    return { orders: rows.map((r) => (current === "open" ? openView(r) : view(r))), counts };
   }
 
-  async overview() {
+  async overview(actor: Actor) {
+    const company = await this.companyOf(actor);
+    const VIEWS = views(company.id);
     // Midnight in Lagos (UTC+1, no daylight saving).
     const lagos = new Date(Date.now() + 3_600_000);
     const today = new Date(Date.UTC(lagos.getUTCFullYear(), lagos.getUTCMonth(), lagos.getUTCDate()) - 3_600_000);
     const count = (where: Prisma.OrderWhereInput) => this.db.order.count({ where: { AND: [DELIVERABLE, where] } });
-    const [toAssign, assigned, out, deliveredToday, activeRiders] = await Promise.all([
+    const [open, toAssign, assigned, out, deliveredToday, activeRiders] = await Promise.all([
+      count(VIEWS.open),
       count(VIEWS.to_assign),
       count(VIEWS.assigned),
       count(VIEWS.out),
-      count({ status: "DELIVERED", deliveredAt: { gte: today } }),
-      this.db.rider.count({ where: { isActive: true } }),
+      count({ dispatchCompanyId: company.id, status: "DELIVERED", deliveredAt: { gte: today } }),
+      this.db.rider.count({ where: { companyId: company.id, isActive: true } }),
     ]);
-    return { toAssign, assigned, out, deliveredToday, activeRiders };
+    return { company: company.name, open, toAssign, assigned, out, deliveredToday, activeRiders };
   }
 
   async riderOrders(userId: string) {
     const rider = await this.riderFor(userId);
     const rows = await this.db.order.findMany({
-      where: { AND: [DELIVERABLE, { riderId: rider.id, status: { in: ["PENDING", "PROCESSING", "OUT_FOR_DELIVERY"] } }] },
+      where: {
+        AND: [
+          DELIVERABLE,
+          { riderId: rider.id, dispatchCompanyId: rider.companyId, status: { in: ["PENDING", "PROCESSING", "OUT_FOR_DELIVERY"] } },
+        ],
+      },
       include: INCLUDE,
       orderBy: { assignedAt: "asc" },
     });
     return rows.map(view);
+  }
+
+  // ─── Taking and giving back ──────────────────────────────
+
+  /** First come, first served: a single conditional update, so only one company can win. */
+  async claim(orderId: string, actor: Actor) {
+    const company = await this.companyOf(actor);
+    await this.db.$transaction(async (tx) => {
+      // Holds off a switch-off until the claim is in, so it gets released with the rest.
+      await tx.$queryRaw`SELECT "id" FROM "DispatchCompany" WHERE "id" = ${company.id} FOR SHARE`;
+      if (!(await tx.dispatchCompany.count({ where: { id: company.id, isActive: true } }))) {
+        throw new ForbiddenException("Your dispatch company account isn't active");
+      }
+      const taken = await tx.order.updateMany({
+        where: { AND: [DELIVERABLE, OPEN, { id: orderId }] },
+        data: { dispatchCompanyId: company.id },
+      });
+      if (!taken.count) throw new ConflictException("That delivery is no longer open");
+      const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { storeId: true } });
+      await tx.auditLog.create({
+        data: { storeId: order.storeId, actorId: actor.id, action: "dispatch.claim", entityType: "Order", entityId: orderId },
+      });
+    });
+    return this.one(orderId);
+  }
+
+  /** Gives an order back to everyone, as long as the parcel hasn't left the store. */
+  async release(orderId: string, actor: Actor) {
+    await this.step(orderId, actor, "release", async (tx, order) => {
+      if (order.status !== "PENDING" && order.status !== "PROCESSING") {
+        throw new ConflictException("The order has already been picked up");
+      }
+      await tx.order.update({
+        where: { id: orderId },
+        data: { dispatchCompanyId: null, riderId: null, assignedAt: null, deliveryFailureReason: null },
+      });
+    });
+    return { id: orderId };
   }
 
   private async one(orderId: string) {
@@ -137,8 +207,8 @@ export class DispatchService {
   }
 
   private async riderFor(userId: string) {
-    const rider = await this.db.rider.findUnique({ where: { userId } });
-    if (!rider?.isActive) throw new ForbiddenException("Your rider account isn't active");
+    const rider = await this.db.rider.findUnique({ where: { userId }, include: { company: { select: { isActive: true } } } });
+    if (!rider?.isActive || !rider.company.isActive) throw new ForbiddenException("Your rider account isn't active");
     return rider;
   }
 
@@ -154,16 +224,19 @@ export class DispatchService {
     action: string,
     run: (tx: Prisma.TransactionClient, order: LockedOrder) => Promise<Prisma.InputJsonObject | void>,
   ) {
-    const riderId = actor.role === Role.RIDER ? (await this.riderFor(actor.id)).id : null;
+    const rider = actor.role === Role.RIDER ? await this.riderFor(actor.id) : null;
+    const riderId = rider?.id ?? null;
+    const companyId = rider ? rider.companyId : (await this.companyOf(actor)).id;
+    // Another company's order looks exactly like one that doesn't exist.
     const exists = await this.db.order.findFirst({
-      where: { AND: [DELIVERABLE, { id: orderId }, riderId ? { riderId } : {}] },
+      where: { AND: [DELIVERABLE, { id: orderId, dispatchCompanyId: companyId }, riderId ? { riderId } : {}] },
       select: { id: true },
     });
     if (!exists) throw new NotFoundException("Delivery not found");
 
     await this.db.$transaction(async (tx) => {
       const order = await lockOrder(tx, orderId);
-      if (riderId && order.riderId !== riderId) throw new NotFoundException("Delivery not found");
+      if (order.dispatchCompanyId !== companyId || (riderId && order.riderId !== riderId)) throw new NotFoundException("Delivery not found");
       const after = await run(tx, order);
       await tx.auditLog.create({
         data: {
@@ -184,7 +257,7 @@ export class DispatchService {
       if (order.status !== "PENDING" && order.status !== "PROCESSING") {
         throw new ConflictException("A rider can only be assigned before pickup");
       }
-      const rider = await tx.rider.findUnique({ where: { id: riderId } });
+      const rider = await tx.rider.findFirst({ where: { id: riderId, companyId: order.dispatchCompanyId! } });
       if (!rider?.isActive) throw new BadRequestException("That rider isn't active");
       await tx.order.update({ where: { id: orderId }, data: { riderId, assignedAt: new Date() } });
       return { riderId };
@@ -283,8 +356,10 @@ export class DispatchService {
 
   // ─── Riders and dispatchers ──────────────────────────────
 
-  async riders() {
+  async riders(actor: Actor) {
+    const { id: companyId } = await this.companyOf(actor);
     const rows = await this.db.rider.findMany({
+      where: { companyId },
       include: {
         user: { select: { name: true, email: true, phone: true } },
         _count: { select: { orders: { where: { status: { in: ["PENDING", "PROCESSING", "OUT_FOR_DELIVERY"] } } } } },
@@ -325,17 +400,19 @@ export class DispatchService {
   }
 
   async createRider(dto: CreateStaffDto, actor: Actor) {
+    const { id: companyId } = await this.companyOf(actor);
     await this.db.$transaction(async (tx) => {
       const user = await this.newAccount(tx, dto, Role.RIDER);
-      const rider = await tx.rider.create({ data: { userId: user.id, vehicle: dto.vehicle } });
+      const rider = await tx.rider.create({ data: { companyId, userId: user.id, vehicle: dto.vehicle } });
       await this.log(tx, actor.id, "dispatch.rider_create", "Rider", rider.id);
     }, { timeout: 15_000 });
-    return this.riders();
+    return this.riders(actor);
   }
 
   /** Switching a rider off signs them out and frees anything they haven't picked up. */
   async setRiderActive(riderId: string, isActive: boolean, actor: Actor) {
-    const rider = await this.db.rider.findUnique({ where: { id: riderId } });
+    const { id: companyId } = await this.companyOf(actor);
+    const rider = await this.db.rider.findFirst({ where: { id: riderId, companyId } });
     if (!rider) throw new NotFoundException("Rider not found");
 
     await this.db.$transaction(async (tx) => {
@@ -351,6 +428,6 @@ export class DispatchService {
       await tx.user.update({ where: { id: rider.userId }, data: { isActive } });
       await this.log(tx, actor.id, isActive ? "dispatch.rider_enable" : "dispatch.rider_disable", "Rider", riderId);
     });
-    return this.riders();
+    return this.riders(actor);
   }
 }

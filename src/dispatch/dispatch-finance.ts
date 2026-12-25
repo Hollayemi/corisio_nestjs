@@ -37,8 +37,19 @@ export class DispatchFinanceService {
     private notifications: NotificationsService,
   ) {}
 
-  private owner(user: Me) {
-    if (!user.dispatchOwner) throw new ForbiddenException("Only the company owner can see and withdraw earnings");
+  /**
+   * The company this owner may see money for. Read from the database, never from the request.
+   * Works while the company is switched off: what it earned is still owed to it.
+   */
+  private async owner(user: Me) {
+    const me = await this.db.user.findUnique({
+      where: { id: user.id },
+      select: { dispatchOwner: true, dispatchCompanyId: true },
+    });
+    if (!me?.dispatchOwner || !me.dispatchCompanyId) {
+      throw new ForbiddenException("Only the company owner can see and withdraw earnings");
+    }
+    return { id: me.dispatchCompanyId };
   }
 
   private blocker(bank: { withdrawalsAllowedAfter: Date } | null, now: Date): string | null {
@@ -57,16 +68,16 @@ export class DispatchFinanceService {
   }
 
   async summary(user: Me) {
-    this.owner(user);
+    const { id: companyId } = await this.owner(user);
     const now = new Date();
     const [bank, min, available, pending, commission, inReview, paid] = await Promise.all([
-      this.db.dispatchBankAccount.findUnique({ where: { id: "dispatch" } }),
+      this.db.dispatchBankAccount.findUnique({ where: { id: companyId } }),
       this.minWithdrawal(),
-      this.ledger.dispatchAvailable(this.db, now),
-      this.ledger.dispatchPending(now),
-      this.ledger.dispatchTotalCommission(),
-      this.db.dispatchPayout.aggregate({ where: { status: { in: ["REQUESTED", "APPROVED"] } }, _sum: { amount: true } }),
-      this.db.dispatchPayout.aggregate({ where: { status: "PAID" }, _sum: { amount: true } }),
+      this.ledger.dispatchAvailable(companyId, this.db, now),
+      this.ledger.dispatchPending(companyId, now),
+      this.ledger.dispatchTotalCommission(companyId),
+      this.db.dispatchPayout.aggregate({ where: { companyId, status: { in: ["REQUESTED", "APPROVED"] } }, _sum: { amount: true } }),
+      this.db.dispatchPayout.aggregate({ where: { companyId, status: "PAID" }, _sum: { amount: true } }),
     ]);
     const reason =
       this.blocker(bank, now) ??
@@ -96,10 +107,10 @@ export class DispatchFinanceService {
   }
 
   async listPayouts(user: Me, q: PayoutListQueryDto) {
-    this.owner(user);
+    const { id: companyId } = await this.owner(user);
     const page = q.page ?? 1;
     const perPage = q.perPage ?? 10;
-    const where: Prisma.DispatchPayoutWhereInput = q.status ? { status: q.status } : {};
+    const where: Prisma.DispatchPayoutWhereInput = { companyId, ...(q.status ? { status: q.status } : {}) };
     const [rows, total] = await Promise.all([
       this.db.dispatchPayout.findMany({ where, orderBy: { requestedAt: "desc" }, skip: (page - 1) * perPage, take: perPage }),
       this.db.dispatchPayout.count({ where }),
@@ -109,11 +120,11 @@ export class DispatchFinanceService {
 
   /** One line per completed delivery. */
   async listEarnings(user: Me, q: PayoutListQueryDto) {
-    this.owner(user);
+    const { id: companyId } = await this.owner(user);
     const page = q.page ?? 1;
     const perPage = q.perPage ?? 10;
     const now = new Date();
-    const where: Prisma.DispatchLedgerEntryWhereInput = { type: "SALE" };
+    const where: Prisma.DispatchLedgerEntryWhereInput = { companyId, type: "SALE" };
     const [sales, total] = await Promise.all([
       this.db.dispatchLedgerEntry.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * perPage, take: perPage }),
       this.db.dispatchLedgerEntry.count({ where }),
@@ -142,23 +153,23 @@ export class DispatchFinanceService {
   }
 
   async requestPayout(user: Me, dto: RequestPayoutDto) {
-    this.owner(user);
+    const { id: companyId } = await this.owner(user);
     const amount = new Prisma.Decimal(dto.amount);
 
     const payout = await this.db.$transaction(async (tx) => {
       // One withdrawal at a time, so the same balance can't be spent twice.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('dispatch-payout'))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`dispatch-payout:${companyId}`}))`;
 
       const repeat = await tx.dispatchPayout.findUnique({ where: { clientRequestId: dto.clientRequestId } });
       if (repeat) {
-        if (!repeat.amount.equals(amount)) throw new ConflictException("That request was already used for a different amount");
+        if (repeat.companyId !== companyId || !repeat.amount.equals(amount)) throw new ConflictException("That request was already used for a different amount");
         return repeat;
       }
 
       const now = new Date();
-      const bank = await tx.dispatchBankAccount.findUnique({ where: { id: "dispatch" } });
+      const bank = await tx.dispatchBankAccount.findUnique({ where: { id: companyId } });
       const min = await this.minWithdrawal(tx);
-      const available = await this.ledger.dispatchAvailable(tx, now);
+      const available = await this.ledger.dispatchAvailable(companyId, tx, now);
 
       const blocked = this.blocker(bank, now);
       if (blocked) throw new BadRequestException(blocked);
@@ -167,6 +178,7 @@ export class DispatchFinanceService {
 
       const created = await tx.dispatchPayout.create({
         data: {
+          companyId,
           reference: `DP-${now.toISOString().slice(0, 10).replace(/-/g, "")}-${randomBytes(3).toString("hex").toUpperCase()}`,
           amount,
           clientRequestId: dto.clientRequestId,
@@ -179,7 +191,7 @@ export class DispatchFinanceService {
           requestedByName: user.name,
         },
       });
-      await this.ledger.holdForDispatchPayout(tx, { payoutId: created.id, amount, actorId: user.id });
+      await this.ledger.holdForDispatchPayout(tx, { companyId, payoutId: created.id, amount, actorId: user.id });
       await tx.auditLog.create({
         data: { actorId: user.id, action: "dispatch_payout.request", entityType: "DispatchPayout", entityId: created.id, after: { amount: Number(amount), reference: created.reference } },
       });
@@ -196,14 +208,14 @@ export class DispatchFinanceService {
   }
 
   async resolveAccount(user: Me, dto: BankAccountDto) {
-    this.owner(user);
+    await this.owner(user);
     this.throttle(user.id);
     const r = await this.banks.resolve(dto.accountNumber, dto.bankCode);
     return { accountName: r.accountName };
   }
 
   async saveBankAccount(user: Me, dto: BankAccountDto) {
-    this.owner(user);
+    const { id: companyId } = await this.owner(user);
     this.throttle(user.id);
     const r = await this.banks.resolve(dto.accountNumber, dto.bankCode);
     const now = new Date();
@@ -215,8 +227,8 @@ export class DispatchFinanceService {
       withdrawalsAllowedAfter: new Date(now.getTime() + cooldownHours * HOUR_MS), updatedById: user.id,
     };
     const saved = await this.db.$transaction(async (tx) => {
-      const before = await tx.dispatchBankAccount.findUnique({ where: { id: "dispatch" }, select: { bankName: true, accountLast4: true } });
-      const row = await tx.dispatchBankAccount.upsert({ where: { id: "dispatch" }, update: data, create: { id: "dispatch", ...data } });
+      const before = await tx.dispatchBankAccount.findUnique({ where: { id: companyId }, select: { bankName: true, accountLast4: true } });
+      const row = await tx.dispatchBankAccount.upsert({ where: { id: companyId }, update: data, create: { id: companyId, ...data } });
       await tx.auditLog.create({
         data: {
           actorId: user.id, action: before ? "dispatch_bank.change" : "dispatch_bank.add", entityType: "DispatchBankAccount", entityId: row.id,

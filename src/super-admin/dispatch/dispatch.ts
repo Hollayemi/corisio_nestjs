@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Injectable, NotFoundException,
-  Param, Patch, Post, Query, UseGuards,
+  Param, Patch, Post, Query, Request, UseGuards,
 } from "@nestjs/common";
 import * as bcrypt from "bcrypt";
 import { IsBoolean, IsEmail, IsOptional, IsString, Length, MaxLength } from "class-validator";
@@ -18,11 +18,25 @@ import { ReasonDto } from "../common/status.dto.js";
 import { Audit, type AuditContext } from "../decorators/audit-context.decorator.js";
 import { RequirePermission } from "../decorators/require-permission.decorator.js";
 import { PermissionsGuard } from "../guards/permissions.guard.js";
-import { PERMISSIONS } from "../permissions.js";
+import { PERMISSIONS, roleHasPermission } from "../permissions.js";
 
-export const DISPATCH_COMPANY = "Big Energy Logistics";
+export class CreateDispatchCompanyDto {
+  @IsString() @Length(2, 80)
+  name: string;
+}
+
+export class UpdateDispatchCompanyDto {
+  @IsOptional() @IsString() @Length(2, 80)
+  name?: string;
+
+  @IsOptional() @IsBoolean()
+  isActive?: boolean;
+}
 
 export class CreateDispatchAccountDto {
+  @IsString()
+  companyId: string;
+
   @IsString() @Length(2, 80)
   name: string;
 
@@ -53,14 +67,15 @@ class MarkPaidDto {
   transferReference: string;
 }
 
-type PayoutRow = Prisma.DispatchPayoutGetPayload<object>;
+const WITH_COMPANY = { company: { select: { name: true } } } as const;
+type PayoutRow = Prisma.DispatchPayoutGetPayload<{ include: typeof WITH_COMPANY }>;
 
 /** Same shape as a store payout, so the admin screen can show either. */
 const view = (p: PayoutRow, accountNumber?: string) => ({
   id: p.id,
   reference: p.reference,
   storeId: "dispatch",
-  storeName: DISPATCH_COMPANY,
+  storeName: p.company.name,
   ownerName: p.requestedByName,
   amount: num(p.amount),
   status: p.status.toLowerCase(),
@@ -74,7 +89,7 @@ const view = (p: PayoutRow, accountNumber?: string) => ({
   reviewedBy: p.reviewedByName,
 });
 
-const ACCOUNT = { id: true, name: true, email: true, phone: true, isActive: true, dispatchOwner: true } as const;
+const ACCOUNT = { id: true, name: true, email: true, phone: true, isActive: true, dispatchOwner: true, dispatchCompanyId: true } as const;
 
 @Injectable()
 export class SADispatchService {
@@ -84,6 +99,84 @@ export class SADispatchService {
     private ledger: LedgerService,
     private notifier: SANotifier,
   ) {}
+
+  // ─── Companies ───────────────────────────────────────────
+
+  async companies(withMoney: boolean) {
+    const rows = await this.db.dispatchCompany.findMany({
+      orderBy: [{ isActive: "desc" }, { createdAt: "asc" }],
+      include: { _count: { select: { riders: true, accounts: true } } },
+    });
+    return Promise.all(
+      rows.map(async (c) => ({
+        id: c.id,
+        name: c.name,
+        isActive: c.isActive,
+        riders: c._count.riders,
+        accounts: c._count.accounts,
+        balances: withMoney ? await this.balances(c.id) : null,
+      })),
+    );
+  }
+
+  private async balances(companyId: string) {
+    const [available, pending, commission] = await Promise.all([
+      this.ledger.dispatchAvailable(companyId),
+      this.ledger.dispatchPending(companyId),
+      this.ledger.dispatchTotalCommission(companyId),
+    ]);
+    return { available: num(available), pendingClearing: num(pending), totalCommission: num(commission) };
+  }
+
+  private async nameFree(tx: Prisma.TransactionClient, name: string, exceptId?: string) {
+    const taken = await tx.dispatchCompany.findFirst({
+      where: { name: { equals: name, mode: "insensitive" }, id: exceptId ? { not: exceptId } : undefined },
+      select: { id: true },
+    });
+    if (taken) throw new ConflictException("There is already a company with that name");
+  }
+
+  async createCompany(dto: CreateDispatchCompanyDto, ctx: AuditContext) {
+    const name = dto.name.trim();
+    await this.db.$transaction(async (tx) => {
+      await this.lock(tx);
+      await this.nameFree(tx, name);
+      const company = await tx.dispatchCompany.create({ data: { name } });
+      await this.audit.record({ action: "dispatch_company.create", entityType: "DispatchCompany", entityId: company.id, after: { name } }, ctx, tx);
+    });
+  }
+
+  /** Switching a company off signs nobody out, but shuts its desk and frees what it hasn't collected. */
+  async updateCompany(id: string, dto: UpdateDispatchCompanyDto, ctx: AuditContext) {
+    await this.db.$transaction(async (tx) => {
+      await this.lock(tx);
+      await tx.$queryRaw`SELECT "id" FROM "DispatchCompany" WHERE "id" = ${id} FOR UPDATE`;
+      const company = await tx.dispatchCompany.findUnique({ where: { id } });
+      if (!company) throw new NotFoundException("Company not found");
+      const name = dto.name?.trim() || company.name;
+      const isActive = dto.isActive ?? company.isActive;
+      if (name !== company.name) await this.nameFree(tx, name, id);
+      if (company.isActive && !isActive) {
+        // Waits for any pickup or failed attempt in progress before deciding what to release.
+        await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "dispatchCompanyId" = ${id} AND "status" IN ('PENDING', 'PROCESSING', 'OUT_FOR_DELIVERY') FOR UPDATE`;
+        await tx.order.updateMany({
+          where: { dispatchCompanyId: id, status: { in: ["PENDING", "PROCESSING"] } },
+          data: { dispatchCompanyId: null, riderId: null, assignedAt: null, deliveryFailureReason: null },
+        });
+        if (await tx.order.count({ where: { dispatchCompanyId: id, status: "OUT_FOR_DELIVERY" } })) {
+          throw new ConflictException("This company has parcels out for delivery. Close those first.");
+        }
+      }
+      await tx.dispatchCompany.update({ where: { id }, data: { name, isActive } });
+      await this.audit.record(
+        {
+          action: "dispatch_company.update", entityType: "DispatchCompany", entityId: id,
+          before: { name: company.name, isActive: company.isActive }, after: { name, isActive },
+        },
+        ctx, tx,
+      );
+    });
+  }
 
   // ─── Accounts ────────────────────────────────────────────
 
@@ -104,13 +197,15 @@ export class SADispatchService {
    * Before a new owner takes over: nothing may be waiting to be paid to the old bank
    * account, and the account itself is removed so the new owner has to add their own.
    */
-  private async handOver(tx: Prisma.TransactionClient) {
-    const waiting = await tx.dispatchPayout.count({ where: { status: { in: ["REQUESTED", "APPROVED"] } } });
+  private async handOver(tx: Prisma.TransactionClient, companyId: string) {
+    // The same lock a withdrawal takes, so one can't slip in during the handover.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`dispatch-payout:${companyId}`}))`;
+    const waiting = await tx.dispatchPayout.count({ where: { companyId, status: { in: ["REQUESTED", "APPROVED"] } } });
     if (waiting) {
       throw new ConflictException("Finish or reject the waiting withdrawal requests before changing the owner");
     }
-    await tx.dispatchBankAccount.deleteMany({});
-    await tx.user.updateMany({ where: { dispatchOwner: true }, data: { dispatchOwner: false } });
+    await tx.dispatchBankAccount.deleteMany({ where: { id: companyId } });
+    await tx.user.updateMany({ where: { dispatchCompanyId: companyId, dispatchOwner: true }, data: { dispatchOwner: false } });
   }
 
   private async tellSuperAdmins(ownerEmail: string) {
@@ -129,18 +224,20 @@ export class SADispatchService {
       if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
         throw new ConflictException("An account with that email already exists. Use a different one.");
       }
-      if (dto.owner && (await tx.user.count({ where: { dispatchOwner: true, isActive: true } }))) {
+      const company = await tx.dispatchCompany.findUnique({ where: { id: dto.companyId } });
+      if (!company?.isActive) throw new BadRequestException("Choose an active company");
+      if (dto.owner && (await tx.user.count({ where: { dispatchCompanyId: company.id, dispatchOwner: true, isActive: true } }))) {
         throw new ConflictException("There is already a company owner. Create a dispatcher, then transfer ownership.");
       }
-      if (dto.owner) await this.handOver(tx);
+      if (dto.owner) await this.handOver(tx, company.id);
       const user = await tx.user.create({
         data: {
           name: dto.name, email, phone: dto.phone, passwordHash, emailVerified: new Date(),
-          role: Role.DISPATCHER, dispatchOwner: !!dto.owner,
+          role: Role.DISPATCHER, dispatchOwner: !!dto.owner, dispatchCompanyId: company.id,
         },
       });
       await this.audit.record(
-        { action: "dispatch_account.create", entityType: "User", entityId: user.id, after: { owner: !!dto.owner } },
+        { action: "dispatch_account.create", entityType: "User", entityId: user.id, after: { owner: !!dto.owner, companyId: company.id } },
         ctx, tx,
       );
     });
@@ -160,8 +257,10 @@ export class SADispatchService {
       if (dto.owner && !isActive) throw new BadRequestException("Switch the account on before making it the owner");
 
       if (dto.owner && !user.dispatchOwner) {
-        formerOwners = (await tx.user.findMany({ where: { dispatchOwner: true }, select: { id: true } })).map((o) => o.id);
-        await this.handOver(tx);
+        const companyId = user.dispatchCompanyId;
+        if (!companyId) throw new BadRequestException("This account isn't part of a company");
+        formerOwners = (await tx.user.findMany({ where: { dispatchCompanyId: companyId, dispatchOwner: true }, select: { id: true } })).map((o) => o.id);
+        await this.handOver(tx, companyId);
         newOwner = user.email;
       }
       await tx.user.update({ where: { id }, data: { isActive, dispatchOwner: owner } });
@@ -182,15 +281,6 @@ export class SADispatchService {
 
   // ─── Money ───────────────────────────────────────────────
 
-  async balances() {
-    const [available, pending, commission] = await Promise.all([
-      this.ledger.dispatchAvailable(),
-      this.ledger.dispatchPending(),
-      this.ledger.dispatchTotalCommission(),
-    ]);
-    return { available: num(available), pendingClearing: num(pending), totalCommission: num(commission) };
-  }
-
   async payouts(q: SAListQueryDto) {
     let where: Prisma.DispatchPayoutWhereInput = {};
     if (q.status) {
@@ -199,10 +289,13 @@ export class SADispatchService {
       where = { status };
     }
     const s = q.search?.trim();
-    if (s) where = { ...where, reference: { contains: s, mode: "insensitive" } };
+    if (s) where = {
+      ...where,
+      OR: [{ reference: { contains: s, mode: "insensitive" } }, { company: { name: { contains: s, mode: "insensitive" } } }],
+    };
     const { skip, take } = pageArgs(q.page, q.perPage);
     const [rows, total] = await Promise.all([
-      this.db.dispatchPayout.findMany({ where, orderBy: { requestedAt: "desc" }, skip, take }),
+      this.db.dispatchPayout.findMany({ where, include: WITH_COMPANY, orderBy: { requestedAt: "desc" }, skip, take }),
       this.db.dispatchPayout.count({ where }),
     ]);
     return paged(rows.map((r) => view(r)), total, q.page, q.perPage);
@@ -221,7 +314,7 @@ export class SADispatchService {
 
   /** The only call that returns the full account number. Every look is logged. */
   async payout(id: string, ctx: AuditContext) {
-    const p = await this.db.dispatchPayout.findUnique({ where: { id } });
+    const p = await this.db.dispatchPayout.findUnique({ where: { id }, include: WITH_COMPANY });
     if (!p) throw new NotFoundException("Payout not found");
     await this.audit.record({ action: "dispatch_payout.view_account", entityType: "DispatchPayout", entityId: id }, ctx);
     return view(p, decryptSecret(p.accountNumberEnc));
@@ -241,7 +334,7 @@ export class SADispatchService {
     },
   ) {
     await this.db.$transaction(async (tx) => {
-      const p = await tx.dispatchPayout.findUnique({ where: { id } });
+      const p = await tx.dispatchPayout.findUnique({ where: { id }, include: WITH_COMPANY });
       if (!p) throw new NotFoundException("Payout not found");
 
       if (o.to === "PAID") {
@@ -253,14 +346,14 @@ export class SADispatchService {
 
       const res = await tx.dispatchPayout.updateMany({ where: { id, status: o.from }, data: { status: o.to, reason: o.reason ?? null, ...o.data } });
       if (!res.count) throw new ConflictException(`This payout is ${p.status.toLowerCase()}, so it can't be changed this way`);
-      if (o.release) await this.ledger.releaseDispatchPayout(tx, { payoutId: id, amount: p.amount, actorId: ctx.actorId });
+      if (o.release) await this.ledger.releaseDispatchPayout(tx, { companyId: p.companyId, payoutId: id, amount: p.amount, actorId: ctx.actorId });
       await this.audit.record(
         { action: o.action, entityType: "DispatchPayout", entityId: id, before: { status: p.status.toLowerCase() }, after: { status: o.to.toLowerCase(), amount: num(p.amount) }, reason: o.reason },
         ctx, tx,
       );
     });
 
-    const row = await this.db.dispatchPayout.findUniqueOrThrow({ where: { id } });
+    const row = await this.db.dispatchPayout.findUniqueOrThrow({ where: { id }, include: WITH_COMPANY });
     await this.notifier.tell(row.requestedById, `Your withdrawal ${row.reference}: ${row.status.toLowerCase()}`, o.message(row));
     return view(row);
   }
@@ -312,6 +405,27 @@ export class SADispatchService {
 export class SADispatchController {
   constructor(private dispatch: SADispatchService) {}
 
+  @Get("companies")
+  @RequirePermission(PERMISSIONS.dispatchView)
+  async companies(@Request() req: { user: { role: string } }) {
+    const withMoney = roleHasPermission(req.user.role, PERMISSIONS.payoutsView);
+    return { message: "OK", data: await this.dispatch.companies(withMoney) };
+  }
+
+  @Post("companies")
+  @RequirePermission(PERMISSIONS.dispatchManage)
+  async createCompany(@Body() dto: CreateDispatchCompanyDto, @Audit() ctx: AuditContext) {
+    await this.dispatch.createCompany(dto, ctx);
+    return { message: "Company added", data: null };
+  }
+
+  @Patch("companies/:id")
+  @RequirePermission(PERMISSIONS.dispatchManage)
+  async updateCompany(@Param("id") id: string, @Body() dto: UpdateDispatchCompanyDto, @Audit() ctx: AuditContext) {
+    await this.dispatch.updateCompany(id, dto, ctx);
+    return { message: "Company updated", data: null };
+  }
+
   @Get("accounts")
   @RequirePermission(PERMISSIONS.dispatchView)
   async accounts() {
@@ -328,12 +442,6 @@ export class SADispatchController {
   @RequirePermission(PERMISSIONS.dispatchManage)
   async update(@Param("id") id: string, @Body() dto: UpdateDispatchAccountDto, @Audit() ctx: AuditContext) {
     return { message: "Account updated", data: await this.dispatch.update(id, dto, ctx) };
-  }
-
-  @Get("balances")
-  @RequirePermission(PERMISSIONS.payoutsView)
-  async balances() {
-    return { message: "OK", data: await this.dispatch.balances() };
   }
 
   @Get("payouts")

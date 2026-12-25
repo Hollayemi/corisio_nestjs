@@ -17,7 +17,7 @@ function hasRole(...roles: Role[]): Type<CanActivate> {
   return mixin(RoleGuard);
 }
 
-/** The dispatch desk. Super admins may enter too, to set up the first dispatcher. */
-export const DeskOnly = () => applyDecorators(UseGuards(JwtAuthGuard, hasRole(Role.DISPATCHER, Role.SUPER_ADMIN)));
+/** A dispatch company's desk. Super admins manage companies from the super admin area instead. */
+export const DeskOnly = () => applyDecorators(UseGuards(JwtAuthGuard, hasRole(Role.DISPATCHER)));
 export const RiderOnly = () => applyDecorators(UseGuards(JwtAuthGuard, hasRole(Role.RIDER)));
 export const DispatcherOnly = () => applyDecorators(UseGuards(JwtAuthGuard, hasRole(Role.DISPATCHER)));

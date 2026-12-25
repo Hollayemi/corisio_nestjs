@@ -527,6 +527,8 @@ model User {
   requestedPayouts Payout[] @relation("PayoutRequester")
   reviewedPayouts  Payout[] @relation("PayoutReviewer")
   paidPayouts      Payout[] @relation("PayoutPayer")
+  dispatchCompanyId String?
+  dispatchCompany   DispatchCompany? @relation(fields: [dispatchCompanyId], references: [id])
 }
 
 model OAuthAccount {
@@ -993,6 +995,11 @@ model Order {
   @@index([placedAt])
   @@index([status, expiresAt])
   @@index([riderId, status])
+  /// The dispatch company that took this delivery. Null = open to all of them.
+  dispatchCompanyId String?
+  dispatchCompany   DispatchCompany? @relation(fields: [dispatchCompanyId], references: [id])
+
+  @@index([dispatchCompanyId, status])
 }
 
 model OrderItem {
@@ -1476,6 +1483,10 @@ model Rider {
 
   user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   orders Order[]
+  companyId String
+  company   DispatchCompany @relation(fields: [companyId], references: [id])
+
+  @@index([companyId])
 }
 
 /// Money owed back to a customer. Finance approves it; Paystack sends it. One per payment.
@@ -1519,6 +1530,10 @@ model DispatchLedgerEntry {
 
   @@index([availableAt])
   @@index([orderId])
+  companyId String
+  company   DispatchCompany @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, availableAt])
 }
 
 model DispatchPayout {
@@ -1546,11 +1561,15 @@ model DispatchPayout {
   entries DispatchLedgerEntry[]
 
   @@index([status, requestedAt])
+  companyId String
+  company   DispatchCompany @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, requestedAt])
 }
 
-/// One row: the company's payout account.
+/// One row per company: its payout account. `id` is the company's id.
 model DispatchBankAccount {
-  id                      String   @id @default("dispatch")
+  id                      String   @id
   bankCode                String
   bankName                String
   accountName             String
@@ -1560,4 +1579,17 @@ model DispatchBankAccount {
   withdrawalsAllowedAfter DateTime
   updatedById             String
   updatedAt               DateTime @updatedAt
+}
+
+model DispatchCompany {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  accounts User[]
+  riders   Rider[]
+  orders   Order[]
+  entries  DispatchLedgerEntry[]
+  payouts  DispatchPayout[]
 }

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { ConflictException, Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "../generated/prisma/client.js";
 import { DatabaseService } from "../database/database.service.js";
 
@@ -31,6 +31,7 @@ export class LedgerService {
     order: {
       id: string; storeId: string; total: Prisma.Decimal; commissionAmount: Prisma.Decimal | null;
       deliveryType: string; dispatchFee: Prisma.Decimal | null; dispatchCommission: Prisma.Decimal | null;
+      dispatchCompanyId: string | null;
     },
     deliveredAt: Date,
   ) {
@@ -57,15 +58,17 @@ export class LedgerService {
     // The customer's delivery fee came in with the order total; hand it on to whoever delivered.
     const fee = order.dispatchFee ?? ZERO;
     if (order.deliveryType === "DELIVERY" && fee.gt(0)) {
+      const companyId = order.dispatchCompanyId;
+      if (!companyId) throw new ConflictException("No dispatch company has taken this delivery");
       await this.book(tx, {
         storeId: order.storeId, orderId: order.id, type: "DELIVERY_FEE", amount: fee.neg(),
         availableAt, key: `order:${order.id}:delivery_fee`,
       });
-      await this.bookDispatch(tx, { orderId: order.id, type: "SALE", amount: fee, availableAt, key: `order:${order.id}:delivery` });
+      await this.bookDispatch(tx, { companyId, orderId: order.id, type: "SALE", amount: fee, availableAt, key: `order:${order.id}:delivery` });
       const cut = order.dispatchCommission ?? ZERO;
       if (cut.gt(0)) {
         await this.bookDispatch(tx, {
-          orderId: order.id, type: "COMMISSION", amount: cut.neg(), availableAt, key: `order:${order.id}:delivery_commission`,
+          companyId, orderId: order.id, type: "COMMISSION", amount: cut.neg(), availableAt, key: `order:${order.id}:delivery_commission`,
         });
       }
     }
@@ -73,47 +76,47 @@ export class LedgerService {
 
   // ─── Dispatch company ────────────────────────────────────
 
-  holdForDispatchPayout(tx: Tx, p: { payoutId: string; amount: Prisma.Decimal; actorId: string }) {
+  holdForDispatchPayout(tx: Tx, p: { companyId: string; payoutId: string; amount: Prisma.Decimal; actorId: string }) {
     return this.bookDispatch(tx, {
-      payoutId: p.payoutId, type: "PAYOUT_HOLD", amount: p.amount.neg(), availableAt: new Date(),
+      companyId: p.companyId, payoutId: p.payoutId, type: "PAYOUT_HOLD", amount: p.amount.neg(), availableAt: new Date(),
       key: `dispatch_payout:${p.payoutId}:hold`, createdById: p.actorId,
     });
   }
 
-  releaseDispatchPayout(tx: Tx, p: { payoutId: string; amount: Prisma.Decimal; actorId: string }) {
+  releaseDispatchPayout(tx: Tx, p: { companyId: string; payoutId: string; amount: Prisma.Decimal; actorId: string }) {
     return this.bookDispatch(tx, {
-      payoutId: p.payoutId, type: "PAYOUT_RELEASE", amount: p.amount, availableAt: new Date(),
+      companyId: p.companyId, payoutId: p.payoutId, type: "PAYOUT_RELEASE", amount: p.amount, availableAt: new Date(),
       key: `dispatch_payout:${p.payoutId}:release`, createdById: p.actorId,
     });
   }
 
   private async bookDispatch(
     tx: Tx,
-    e: { type: Prisma.DispatchLedgerEntryUncheckedCreateInput["type"]; amount: Prisma.Decimal; availableAt: Date; key: string; orderId?: string; payoutId?: string; createdById?: string },
+    e: { companyId: string; type: Prisma.DispatchLedgerEntryUncheckedCreateInput["type"]; amount: Prisma.Decimal; availableAt: Date; key: string; orderId?: string; payoutId?: string; createdById?: string },
   ) {
     const { key, ...data } = e;
     await tx.dispatchLedgerEntry.upsert({ where: { idempotencyKey: key }, update: {}, create: { ...data, idempotencyKey: key } });
   }
 
-  async dispatchAvailable(client: Tx | DatabaseService = this.db, now = new Date()) {
-    const r = await client.dispatchLedgerEntry.aggregate({ where: { availableAt: { lte: now } }, _sum: { amount: true } });
+  async dispatchAvailable(companyId: string, client: Tx | DatabaseService = this.db, now = new Date()) {
+    const r = await client.dispatchLedgerEntry.aggregate({ where: { companyId, availableAt: { lte: now } }, _sum: { amount: true } });
     return r._sum.amount ?? ZERO;
   }
 
   /** Delivered but still held, plus paid deliveries that haven't been completed yet. */
-  async dispatchPending(now = new Date()) {
+  async dispatchPending(companyId: string, now = new Date()) {
     const [held, inFlight] = await Promise.all([
-      this.db.dispatchLedgerEntry.aggregate({ where: { availableAt: { gt: now } }, _sum: { amount: true } }),
+      this.db.dispatchLedgerEntry.aggregate({ where: { companyId, availableAt: { gt: now } }, _sum: { amount: true } }),
       this.db.order.aggregate({
-        where: { deliveryType: "DELIVERY", status: { in: [...IN_FLIGHT] }, payments: { some: { status: "SUCCESS" } } },
+        where: { dispatchCompanyId: companyId, deliveryType: "DELIVERY", status: { in: [...IN_FLIGHT] }, payments: { some: { status: "SUCCESS" } } },
         _sum: { dispatchFee: true, dispatchCommission: true },
       }),
     ]);
     return (held._sum.amount ?? ZERO).plus(inFlight._sum.dispatchFee ?? ZERO).minus(inFlight._sum.dispatchCommission ?? ZERO);
   }
 
-  async dispatchTotalCommission() {
-    const r = await this.db.dispatchLedgerEntry.aggregate({ where: { type: "COMMISSION" }, _sum: { amount: true } });
+  async dispatchTotalCommission(companyId: string) {
+    const r = await this.db.dispatchLedgerEntry.aggregate({ where: { companyId, type: "COMMISSION" }, _sum: { amount: true } });
     return ZERO.minus(r._sum.amount ?? ZERO);
   }
 

@@ -627,7 +627,7 @@ export class OrdersService {
   async tracking(userId: string, id: string, storeId?: string) {
     const order = await this.db.order.findFirst({
       where: { id, userId, ...(storeId ? { storeId } : {}) },
-      include: { items: true, payments: true },
+      include: { items: true, payments: true, refunds: true },
     });
     if (!order) throw new NotFoundException("Order not found");
     return serializeOrderTracking(order);
@@ -646,7 +646,7 @@ export class OrdersService {
 
     if (order.status !== "PENDING") {
       throw new BadRequestException(
-        `Cannot cancel an order that is ${toFrontendStatus(order.status)}`,
+        order.status === "CANCELLED" ? "This order is already cancelled" : "The store has started on this order, so it can't be cancelled here",
       );
     }
 
@@ -654,7 +654,7 @@ export class OrdersService {
       const locked = await lockOrder(tx, id);
       if (locked.status !== "PENDING") {
         throw new BadRequestException(
-          `Cannot cancel an order that is ${toFrontendStatus(locked.status)}`,
+          locked.status === "CANCELLED" ? "This order is already cancelled" : "The store has started on this order, so it can't be cancelled here",
         );
       }
       await cancelLockedOrder(tx, locked, dto.reason);
@@ -781,6 +781,10 @@ export class OrdersService {
     });
 
     const added: string[] = [];
+    // The web cart lives in the browser, so hand back what to put in it, at today's prices.
+    const items: {
+      productId: string; slug: string; name: string; image: string; price: number; quantity: number; variant?: string;
+    }[] = [];
     const unavailable: string[] = [];
 
     await this.db.$transaction(async (tx) => {
@@ -791,15 +795,17 @@ export class OrdersService {
           continue;
         }
 
-        let stock = product.stock;
-        if (line.variantId) {
-          const v = product.variants.find((x) => x.id === line.variantId);
-          if (!v) {
-            unavailable.push(line.id);
-            continue;
-          }
-          stock = v.stock;
+        // Editing a product recreates its variants, which unlinks old order lines: match by label too.
+        const variant =
+          line.variantId || line.variantLabel
+            ? product.variants.find((x) => x.id === line.variantId || x.label === line.variantLabel)
+            : undefined;
+        if ((line.variantId || line.variantLabel) && !variant) {
+          unavailable.push(line.id);
+          continue;
         }
+        const stock = variant ? variant.stock : product.stock;
+        const variantId = variant?.id ?? null;
 
         if (stock < line.quantity) {
           unavailable.push(line.id);
@@ -810,7 +816,7 @@ export class OrdersService {
           where: {
             cartId: cart.id,
             productId: line.productId,
-            variantId: line.variantId,
+            variantId,
           },
         });
 
@@ -824,16 +830,30 @@ export class OrdersService {
             data: {
               cartId: cart.id,
               productId: line.productId,
-              variantId: line.variantId,
+              variantId,
               quantity: line.quantity,
             },
           });
         }
         added.push(line.id);
+        items.push({
+          productId: product.id,
+          slug: product.slug,
+          name: product.name,
+          image: product.images[0] ?? "",
+          price: Number(variant?.unitPrice ?? product.unitPrice),
+          quantity: line.quantity,
+          variant: variant?.label,
+        });
       }
     });
 
-    return { cartItemsAdded: added.length, unavailableItemIds: unavailable };
+    return {
+      cartItemsAdded: added.length,
+      unavailableItemIds: unavailable,
+      store: { id: store.id, name: store.name, slug: store.slug, logo: store.logo },
+      items,
+    };
   }
 }
 

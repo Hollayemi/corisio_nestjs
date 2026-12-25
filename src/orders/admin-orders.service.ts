@@ -187,7 +187,7 @@ export class AdminOrdersService {
           !paid
             ? "This order hasn't been paid for yet"
             : order.deliveryType === "DELIVERY" && dto.status !== "PROCESSING"
-              ? "Big Energy Logistics handles this delivery from here"
+              ? "The dispatch company handles this delivery from here"
               : `Cannot move order from ${order.status} to ${dto.status}`,
         );
       }
