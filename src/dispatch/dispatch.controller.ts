@@ -49,11 +49,6 @@ export class DeskController {
     return { message: "OK", data: await this.dispatch.board(q, user) };
   }
 
-  @Post("orders/:id/claim")
-  async claim(@Param("id") id: string, @CurrentUser() user: User) {
-    return { message: "The delivery is yours", data: await this.dispatch.claim(id, user) };
-  }
-
   @Post("orders/:id/release")
   async release(@Param("id") id: string, @CurrentUser() user: User) {
     return { message: "Given back", data: await this.dispatch.release(id, user) };

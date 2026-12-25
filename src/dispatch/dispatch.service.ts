@@ -166,28 +166,6 @@ export class DispatchService {
 
   // ─── Taking and giving back ──────────────────────────────
 
-  /** First come, first served: a single conditional update, so only one company can win. */
-  async claim(orderId: string, actor: Actor) {
-    const company = await this.companyOf(actor);
-    await this.db.$transaction(async (tx) => {
-      // Holds off a switch-off until the claim is in, so it gets released with the rest.
-      await tx.$queryRaw`SELECT "id" FROM "DispatchCompany" WHERE "id" = ${company.id} FOR SHARE`;
-      if (!(await tx.dispatchCompany.count({ where: { id: company.id, isActive: true } }))) {
-        throw new ForbiddenException("Your dispatch company account isn't active");
-      }
-      const taken = await tx.order.updateMany({
-        where: { AND: [DELIVERABLE, OPEN, { id: orderId }] },
-        data: { dispatchCompanyId: company.id },
-      });
-      if (!taken.count) throw new ConflictException("That delivery is no longer open");
-      const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { storeId: true } });
-      await tx.auditLog.create({
-        data: { storeId: order.storeId, actorId: actor.id, action: "dispatch.claim", entityType: "Order", entityId: orderId },
-      });
-    });
-    return this.one(orderId);
-  }
-
   /** Gives an order back to everyone, as long as the parcel hasn't left the store. */
   async release(orderId: string, actor: Actor) {
     await this.step(orderId, actor, "release", async (tx, order) => {
@@ -252,15 +230,42 @@ export class DispatchService {
     return this.one(orderId);
   }
 
-  assign(orderId: string, riderId: string, actor: Actor) {
-    return this.step(orderId, actor, "assign", async (tx, order) => {
-      if (order.status !== "PENDING" && order.status !== "PROCESSING") {
-        throw new ConflictException("A rider can only be assigned before pickup");
+  /**
+   * Assigning a rider is what takes an open order: the first company to do it gets it.
+   * The claim is one conditional update, and is undone if the rider can't be assigned.
+   */
+  async assign(orderId: string, riderId: string, actor: Actor) {
+    const company = await this.companyOf(actor);
+    await this.db.$transaction(async (tx) => {
+      // Holds off a switch-off until this is in, so the order is released with the rest.
+      await tx.$queryRaw`SELECT "id" FROM "DispatchCompany" WHERE "id" = ${company.id} FOR SHARE`;
+      if (!(await tx.dispatchCompany.count({ where: { id: company.id, isActive: true } }))) {
+        throw new ForbiddenException("Your dispatch company account isn't active");
       }
-      const rider = await tx.rider.findFirst({ where: { id: riderId, companyId: order.dispatchCompanyId! } });
-      if (!rider?.isActive) throw new BadRequestException("That rider isn't active");
-      await tx.order.update({ where: { id: orderId }, data: { riderId, assignedAt: new Date() } });
-      return { riderId };
+      await tx.order.updateMany({
+        where: { AND: [DELIVERABLE, OPEN, { id: orderId }] },
+        data: { dispatchCompanyId: company.id },
+      });
+      const order = await tx.order.findFirst({
+        where: { AND: [DELIVERABLE, { id: orderId, dispatchCompanyId: company.id }] },
+        select: { id: true },
+      });
+      // Taken, cancelled or unknown: the answer never says which, or who.
+      if (!order) throw new ConflictException("That delivery is no longer open");
+      await this.assignRider(tx, await lockOrder(tx, orderId), riderId, actor);
+    });
+    return this.one(orderId);
+  }
+
+  private async assignRider(tx: Prisma.TransactionClient, order: LockedOrder, riderId: string, actor: Actor) {
+    if (order.status !== "PENDING" && order.status !== "PROCESSING") {
+      throw new ConflictException("A rider can only be assigned before pickup");
+    }
+    const rider = await tx.rider.findFirst({ where: { id: riderId, companyId: order.dispatchCompanyId! } });
+    if (!rider?.isActive) throw new BadRequestException("That rider isn't active");
+    await tx.order.update({ where: { id: order.id }, data: { riderId, assignedAt: new Date() } });
+    await tx.auditLog.create({
+      data: { storeId: order.storeId, actorId: actor.id, action: "dispatch.assign", entityType: "Order", entityId: order.id, after: { riderId } },
     });
   }
 

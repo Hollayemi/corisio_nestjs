@@ -20,9 +20,22 @@ import { RequirePermission } from "../decorators/require-permission.decorator.js
 import { PermissionsGuard } from "../guards/permissions.guard.js";
 import { PERMISSIONS, roleHasPermission } from "../permissions.js";
 
+/** A company arrives with its owner: the two are created together. */
 export class CreateDispatchCompanyDto {
   @IsString() @Length(2, 80)
+  companyName: string;
+
+  @IsString() @Length(2, 80)
   name: string;
+
+  @IsEmail()
+  email: string;
+
+  @IsString() @Length(7, 20)
+  phone: string;
+
+  @IsString() @Length(8, 72)
+  password: string;
 }
 
 export class UpdateDispatchCompanyDto {
@@ -137,13 +150,28 @@ export class SADispatchService {
   }
 
   async createCompany(dto: CreateDispatchCompanyDto, ctx: AuditContext) {
-    const name = dto.name.trim();
+    const name = dto.companyName.trim();
+    const email = dto.email.trim().toLowerCase();
+    const passwordHash = await bcrypt.hash(dto.password, 12);
     await this.db.$transaction(async (tx) => {
       await this.lock(tx);
       await this.nameFree(tx, name);
+      if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+        throw new ConflictException("An account with that email already exists. Use a different one.");
+      }
       const company = await tx.dispatchCompany.create({ data: { name } });
-      await this.audit.record({ action: "dispatch_company.create", entityType: "DispatchCompany", entityId: company.id, after: { name } }, ctx, tx);
+      const owner = await tx.user.create({
+        data: {
+          name: dto.name, email, phone: dto.phone, passwordHash, emailVerified: new Date(),
+          role: Role.DISPATCHER, dispatchOwner: true, dispatchCompanyId: company.id,
+        },
+      });
+      await this.audit.record(
+        { action: "dispatch_company.create", entityType: "DispatchCompany", entityId: company.id, after: { name, ownerId: owner.id } },
+        ctx, tx,
+      );
     });
+    await this.tellSuperAdmins(email);
   }
 
   /** Switching a company off signs nobody out, but shuts its desk and frees what it hasn't collected. */
@@ -229,15 +257,17 @@ export class SADispatchService {
       if (dto.owner && (await tx.user.count({ where: { dispatchCompanyId: company.id, dispatchOwner: true, isActive: true } }))) {
         throw new ConflictException("There is already a company owner. Create a dispatcher, then transfer ownership.");
       }
-      if (dto.owner) await this.handOver(tx, company.id);
+      // A company with no owner yet gets one from its first account.
+      const owner = !!dto.owner || !(await tx.user.count({ where: { dispatchCompanyId: company.id, dispatchOwner: true } }));
+      if (owner) await this.handOver(tx, company.id);
       const user = await tx.user.create({
         data: {
           name: dto.name, email, phone: dto.phone, passwordHash, emailVerified: new Date(),
-          role: Role.DISPATCHER, dispatchOwner: !!dto.owner, dispatchCompanyId: company.id,
+          role: Role.DISPATCHER, dispatchOwner: owner, dispatchCompanyId: company.id,
         },
       });
       await this.audit.record(
-        { action: "dispatch_account.create", entityType: "User", entityId: user.id, after: { owner: !!dto.owner, companyId: company.id } },
+        { action: "dispatch_account.create", entityType: "User", entityId: user.id, after: { owner, companyId: company.id } },
         ctx, tx,
       );
     });
