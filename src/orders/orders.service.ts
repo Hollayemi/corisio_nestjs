@@ -20,6 +20,7 @@ import {
   serializeOrderTracking,
   toFrontendStatus,
 } from "./orders.serializer.js";
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
 import { DatabaseService } from "../database/database.service.js";
 import { PaystackService } from "../payments/paystack.service.js";
 import { SettlementService } from "../payments/settlement.service.js";
@@ -41,6 +42,7 @@ export class OrdersService {
     private settlement: SettlementService,
     private expiry: OrderExpiryService,
     private config: ConfigService,
+    private alerts: OrderAlertsService,
   ) { }
 
   // ────────────────────────────────────────────────────────────
@@ -71,6 +73,13 @@ export class OrdersService {
       if (!addressRow) throw new NotFoundException("Address not found");
       deliveryAddressText = `${addressRow.fullName}, ${addressRow.address}, ${addressRow.region}`;
     }
+
+    // ── 2b. Picker ──
+    if (dto.pickerId && isDelivery) throw new BadRequestException("Pickers are for pickup orders only");
+    const picker = dto.pickerId
+      ? await this.db.picker.findFirst({ where: { id: dto.pickerId, userId } })
+      : null;
+    if (dto.pickerId && !picker) throw new NotFoundException("Picker not found");
 
     // A new checkout replaces this customer's earlier unpaid one, so a retry
     // doesn't hold the same stock twice.
@@ -345,6 +354,10 @@ export class OrdersService {
           orderNumber,
           userId,
           addressId: addressRow?.id ?? null,
+          pickerId: picker?.id ?? null,
+          pickerName: picker?.name ?? null,
+          pickerPhone: picker?.phone ?? null,
+          pickerEmail: picker?.email ?? null,
           promoCodeId: promo?.id ?? null,
           subtotal: new Prisma.Decimal(subtotal),
           discount: new Prisma.Decimal(roundedDiscount),
@@ -627,7 +640,7 @@ export class OrdersService {
   async tracking(userId: string, id: string, storeId?: string) {
     const order = await this.db.order.findFirst({
       where: { id, userId, ...(storeId ? { storeId } : {}) },
-      include: { items: true, payments: true, refunds: true },
+      include: { items: true, payments: true },
     });
     if (!order) throw new NotFoundException("Order not found");
     return serializeOrderTracking(order);
@@ -646,7 +659,7 @@ export class OrdersService {
 
     if (order.status !== "PENDING") {
       throw new BadRequestException(
-        order.status === "CANCELLED" ? "This order is already cancelled" : "The store has started on this order, so it can't be cancelled here",
+        `Cannot cancel an order that is ${toFrontendStatus(order.status)}`,
       );
     }
 
@@ -654,13 +667,14 @@ export class OrdersService {
       const locked = await lockOrder(tx, id);
       if (locked.status !== "PENDING") {
         throw new BadRequestException(
-          locked.status === "CANCELLED" ? "This order is already cancelled" : "The store has started on this order, so it can't be cancelled here",
+          `Cannot cancel an order that is ${toFrontendStatus(locked.status)}`,
         );
       }
       await cancelLockedOrder(tx, locked, dto.reason);
       return tx.order.findUniqueOrThrow({ where: { id }, include: this.detailInclude });
     });
 
+    void this.alerts.cancelled(id);
     return serializeOrderDetail(updated);
   }
 
@@ -781,10 +795,6 @@ export class OrdersService {
     });
 
     const added: string[] = [];
-    // The web cart lives in the browser, so hand back what to put in it, at today's prices.
-    const items: {
-      productId: string; slug: string; name: string; image: string; price: number; quantity: number; variant?: string;
-    }[] = [];
     const unavailable: string[] = [];
 
     await this.db.$transaction(async (tx) => {
@@ -795,17 +805,15 @@ export class OrdersService {
           continue;
         }
 
-        // Editing a product recreates its variants, which unlinks old order lines: match by label too.
-        const variant =
-          line.variantId || line.variantLabel
-            ? product.variants.find((x) => x.id === line.variantId || x.label === line.variantLabel)
-            : undefined;
-        if ((line.variantId || line.variantLabel) && !variant) {
-          unavailable.push(line.id);
-          continue;
+        let stock = product.stock;
+        if (line.variantId) {
+          const v = product.variants.find((x) => x.id === line.variantId);
+          if (!v) {
+            unavailable.push(line.id);
+            continue;
+          }
+          stock = v.stock;
         }
-        const stock = variant ? variant.stock : product.stock;
-        const variantId = variant?.id ?? null;
 
         if (stock < line.quantity) {
           unavailable.push(line.id);
@@ -816,7 +824,7 @@ export class OrdersService {
           where: {
             cartId: cart.id,
             productId: line.productId,
-            variantId,
+            variantId: line.variantId,
           },
         });
 
@@ -830,30 +838,16 @@ export class OrdersService {
             data: {
               cartId: cart.id,
               productId: line.productId,
-              variantId,
+              variantId: line.variantId,
               quantity: line.quantity,
             },
           });
         }
         added.push(line.id);
-        items.push({
-          productId: product.id,
-          slug: product.slug,
-          name: product.name,
-          image: product.images[0] ?? "",
-          price: Number(variant?.unitPrice ?? product.unitPrice),
-          quantity: line.quantity,
-          variant: variant?.label,
-        });
       }
     });
 
-    return {
-      cartItemsAdded: added.length,
-      unavailableItemIds: unavailable,
-      store: { id: store.id, name: store.name, slug: store.slug, logo: store.logo },
-      items,
-    };
+    return { cartItemsAdded: added.length, unavailableItemIds: unavailable };
   }
 }
 

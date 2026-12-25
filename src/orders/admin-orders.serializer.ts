@@ -209,7 +209,13 @@ export function serializeOrderDetail(order: OrderForDetail) {
     deliveryFee: Number(order.deliveryFee),
     total: Number(order.total),
 
-    allowedNextStatuses: next,
+    deliveryType: order.deliveryType,
+    // The code itself is deliberately left out: the picker has to tell the store.
+    picker: order.pickerName ? { name: order.pickerName, phone: order.pickerPhone ?? "" } : null,
+    canVerifyPickup:
+      !!order.pickerEmail && !!order.paidAt && ["PROCESSING", "OUT_FOR_DELIVERY"].includes(order.status),
+
+    allowedNextStatuses: order.pickerEmail ? next.filter((s) => s !== "DELIVERED") : next,
     canCancel: canCancel(order.status, order.deliveryType, !!order.paidAt || order.payments.some((p) => p.status === "SUCCESS")),
     cancellation:
       order.status === "CANCELLED" && order.cancelledAt

@@ -60,6 +60,7 @@ export async function applyPayment(
       paidAt,
       expiresAt: null,
       deliveryCode: needsCode ? (order.deliveryCode ?? newDeliveryCode()) : order.deliveryCode,
+      pickupCode: order.pickerEmail ? (order.pickupCode ?? newDeliveryCode()) : null,
       timeline: markPaymentConfirmed(readTimeline(order.timeline), paidAt.toISOString()) as unknown as Prisma.InputJsonValue,
     },
   });
@@ -84,16 +85,6 @@ export async function applyPayment(
     else await tx.cartItem.update({ where: { id: line.id }, data: { quantity: { decrement: item.quantity } } });
   }
 
-  await tx.notification.create({
-    data: {
-      userId: order.userId,
-      orderId: order.id,
-      channel: "EMAIL",
-      status: "PENDING",
-      subject: `Payment confirmed for order ${order.orderNumber}`,
-      body: "We received your payment. Your order is being prepared.",
-    },
-  });
   return "paid";
 }
 
@@ -155,6 +146,7 @@ export async function cancelLockedOrder(tx: Tx, order: LockedOrder, reason: stri
       riderId: null,
       assignedAt: null,
       deliveryCode: null,
+      pickupCode: null,
       timeline: closeTimeline(readTimeline(order.timeline), `Order cancelled: ${reason}`) as unknown as Prisma.InputJsonValue,
     },
   });
