@@ -16,11 +16,14 @@ import {
   serializeOrderDetail,
   serializeOrderSummary,
 } from "./admin-orders.serializer.js";
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
 import { DatabaseService } from "../database/database.service.js";
 import { GetAdminOrderStatsDto } from "./dto/get-admin-order-stats.dto.js";
 import { UpdateAdminOrderStatusDto } from "./dto/update-admin-order-status.dto.js";
 import { advanceTimeline, readTimeline } from "./order-timeline.js";
 import { cancelLockedOrder, completeLockedOrder, isPaid, lockOrder } from "./order-lifecycle.js";
+
+const MAX_CODE_ATTEMPTS = 5;
 
 @Injectable()
 export class AdminOrdersService {
@@ -29,6 +32,7 @@ export class AdminOrdersService {
   constructor(
     private db: DatabaseService,
     private ledger: LedgerService,
+    private alerts: OrderAlertsService,
   ) {}
 
   private periodRange(period?: AdminOrderPeriod) {
@@ -178,16 +182,19 @@ export class AdminOrdersService {
       throw new BadRequestException("Use the cancel endpoint to cancel an order");
     }
 
-    await this.db.$transaction(async (tx) => {
+    const pickupType = await this.db.$transaction(async (tx) => {
       const order = await lockOrder(tx, id);
       const paid = isPaid(order);
+      if (dto.status === "DELIVERED" && order.pickerEmail) {
+        throw new BadRequestException("Enter the picker's pickup code to complete this order");
+      }
       const allowed = allowedNextStatuses(order.status, { paid, deliveryType: order.deliveryType });
       if (!allowed.includes(dto.status)) {
         throw new BadRequestException(
           !paid
             ? "This order hasn't been paid for yet"
             : order.deliveryType === "DELIVERY" && dto.status !== "PROCESSING"
-              ? "The dispatch company handles this delivery from here"
+              ? "Big Energy Logistics handles this delivery from here"
               : `Cannot move order from ${order.status} to ${dto.status}`,
         );
       }
@@ -215,8 +222,57 @@ export class AdminOrdersService {
           after: { status: dto.status, note: dto.note } as Prisma.InputJsonValue,
         },
       });
+      return order.deliveryType === "PICKUP";
     });
 
+    if (pickupType && dto.status === "OUT_FOR_DELIVERY") void this.alerts.readyForPickup(id);
+    return this.findOne(storeId, id);
+  }
+
+  // ─── Collect with the picker's one-time code ───
+
+  async verifyPickup(storeId: string, id: string, code: string, actorId: string) {
+    const found = await this.db.order.findFirst({ where: { id, storeId }, select: { id: true } });
+    if (!found) throw new NotFoundException("Order not found");
+
+    // A wrong code is returned, not thrown, so the attempt count is committed.
+    const result = await this.db.$transaction(async (tx) => {
+      const order = await lockOrder(tx, id);
+      if (order.deliveryType !== "PICKUP" || !order.pickerEmail) {
+        throw new BadRequestException("This order has no picker");
+      }
+      if (order.pickupCodeUsedAt) throw new BadRequestException("This pickup code has already been used");
+      if (!isPaid(order) || !["PROCESSING", "OUT_FOR_DELIVERY"].includes(order.status)) {
+        throw new BadRequestException("This order isn't ready to be collected. Mark it as processing first.");
+      }
+      if (order.pickupCodeAttempts >= MAX_CODE_ATTEMPTS) return { ok: false as const, left: 0, justLocked: false };
+
+      if (order.pickupCode !== code) {
+        const { pickupCodeAttempts } = await tx.order.update({
+          where: { id },
+          data: { pickupCodeAttempts: { increment: 1 } },
+        });
+        const left = MAX_CODE_ATTEMPTS - pickupCodeAttempts;
+        return { ok: false as const, left, justLocked: left === 0 };
+      }
+
+      await tx.order.update({ where: { id }, data: { pickupCodeUsedAt: new Date() } });
+      await completeLockedOrder(tx, this.ledger, order, `Collected by ${order.pickerName}`);
+      await tx.auditLog.create({
+        data: { storeId, actorId, action: "order.pickup_verified", entityType: "Order", entityId: id },
+      });
+      return { ok: true as const };
+    });
+
+    if (!result.ok) {
+      if (result.justLocked) void this.alerts.codeLocked(id);
+      throw new BadRequestException(
+        result.left > 0
+          ? `Wrong pickup code. ${result.left} ${result.left === 1 ? "try" : "tries"} left.`
+          : "Too many wrong codes. Ask the customer to send a new code.",
+      );
+    }
+    void this.alerts.collected(id);
     return this.findOne(storeId, id);
   }
 
@@ -245,6 +301,7 @@ export class AdminOrdersService {
       });
     });
 
+    void this.alerts.cancelled(id);
     return this.findOne(storeId, id);
   }
 }

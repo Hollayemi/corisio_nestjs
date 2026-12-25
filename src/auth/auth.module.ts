@@ -1,3 +1,4 @@
+import { WhatsappCloudAdapter } from "../notification/channels/whatsapp-cloud.adapter.js";
 import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
 import { PassportModule } from "@nestjs/passport";
@@ -24,7 +25,7 @@ import { SmsTermiiAdapter } from "../notification/channels/sms-termii.adapter.js
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, DatabaseService, NotificationsService, JwtStrategy, EmailZohoAdapter,SmsTermiiAdapter, WebPushAdapter],
+  providers: [AuthService, DatabaseService, NotificationsService, JwtStrategy, EmailZohoAdapter,SmsTermiiAdapter, WebPushAdapter, WhatsappCloudAdapter],
   exports: [AuthService],
 })
 export class AuthModule {}

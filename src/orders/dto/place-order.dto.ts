@@ -35,6 +35,11 @@ export class PlaceOrderDto {
   @IsIn(["DELIVERY", "PICKUP"])
   deliveryMethod: "DELIVERY" | "PICKUP";
 
+  /** Pickup orders only: a saved picker who will collect. */
+  @IsOptional()
+  @IsString()
+  pickerId?: string;
+
   @IsOptional()
   @IsString()
   promoCode?: string;

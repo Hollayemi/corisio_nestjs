@@ -158,7 +158,7 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
 
     const year = new Date().getFullYear();
 
-    return `<!doctype html>
+  return `<!doctype html>
 <html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
 <meta charset="utf-8">
@@ -166,7 +166,7 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
 <meta name="x-apple-disable-message-reformatting">
 <meta name="color-scheme" content="light">
 <meta name="supported-color-schemes" content="light">
-<title>${esc(payload.subject ?? "Luxol Market")}</title>
+<title>${esc(payload.subject ?? "Corisio")}</title>
 <!--[if mso]>
 <style>table,td,div,p,a{font-family:Arial,Helvetica,sans-serif !important}</style>
 <![endif]-->
@@ -181,9 +181,9 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
 </head>
 <body style="margin:0;padding:0;background-color:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased">
 
-  <!-- Preheader (inbox preview) -->
+  <!-- Preheader -->
   <div style="display:none;font-size:1px;color:#f4f5f7;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden">
-    ${esc(payload.subject ?? "Update from Luxol Market")}
+    ${esc(payload.subject ?? "An update from Corisio")}
     ${"&nbsp;&zwnj;".repeat(60)}
   </div>
 
@@ -204,8 +204,8 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
 
           <!-- HEADER -->
           <tr><td align="center" class="px" style="padding:36px 40px 20px">
-            <img src="${logo}" alt="Luxol Market" width="120" height="120" style="display:block;border:0;outline:none;text-decoration:none;height:auto;max-width:120px">
-            <p style="margin:14px 0 0;font-size:11px;font-weight:700;letter-spacing:2.5px;text-transform:uppercase;color:${A};font-family:Arial,sans-serif">Luxol Market</p>
+            <img src="${logo}" alt="Corisio" width="120" height="120" style="display:block;border:0;outline:none;text-decoration:none;height:auto;max-width:120px">
+            <p style="margin:14px 0 0;font-size:11px;font-weight:700;letter-spacing:2.5px;text-transform:uppercase;color:${A};font-family:Arial,sans-serif">Corisio</p>
           </td></tr>
 
           <tr><td class="px" style="padding:0 40px"><div style="height:1px;line-height:1px;font-size:0;background-color:#ececec">&nbsp;</div></td></tr>
@@ -224,7 +224,7 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
             ${
               payload.url
                 ? `
-            <!-- BULLETPROOF CTA BUTTON -->
+            <!-- CTA BUTTON -->
             <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="left" style="margin:28px 0 8px">
               <tr>
                 <td class="btn-td" align="center" bgcolor="${G}" style="border-radius:8px;mso-padding-alt:14px 32px">
@@ -256,13 +256,13 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
           <tr><td class="px" style="padding:36px 40px 36px">
             <div style="height:1px;line-height:1px;font-size:0;background-color:#ececec;margin-bottom:24px">&nbsp;</div>
             <p style="margin:0 0 6px;font-size:12px;color:#8a8a8a;line-height:1.6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
-              You received this email from <strong style="color:${G}">Luxol Market</strong>.
+              You received this email from <strong style="color:${G}">Corisio</strong>.
             </p>
             <p style="margin:0 0 12px;font-size:12px;color:#8a8a8a;line-height:1.6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
               Need help? <a href="mailto:${this.SUPPORT_EMAIL}" style="color:${G};text-decoration:underline">${this.SUPPORT_EMAIL}</a>
             </p>
             <p style="margin:0;font-size:11px;color:#b0b0b0;line-height:1.6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif">
-              &copy; ${year} Luxol Market. All rights reserved.<br>
+              &copy; ${year} Corisio. All rights reserved.<br>
               <a href="${this.SITE_URL}/unsubscribe" style="color:#b0b0b0;text-decoration:underline">Unsubscribe</a>
             </p>
           </td></tr>

@@ -1,0 +1,193 @@
+import { Injectable, Logger } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { DatabaseService } from "../database/database.service.js";
+import { NotificationsService, type NotifyInput } from "../notification/notifications.service.js";
+import { renderWhatsapp, type WhatsappMessage } from "../notification/channels/whatsapp-templates.js";
+
+const ORDER_INCLUDE = {
+  store: { select: { id: true, name: true, phone: true, whatsapp: true } },
+  user: { select: { id: true, name: true, phone: true } },
+} as const;
+
+type Person = { email: string; name: string };
+
+/**
+ * Who hears what about an order. Every method is best-effort and never throws:
+ * a failed message must not undo a payment or a handover.
+ */
+@Injectable()
+export class OrderAlertsService {
+  private readonly logger = new Logger(OrderAlertsService.name);
+
+  constructor(
+    private db: DatabaseService,
+    private notifications: NotificationsService,
+    private config: ConfigService,
+  ) {}
+
+  pickerAdded(userId: string, picker: Person) {
+    return this.safely(async () => {
+      const user = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { name: true } });
+      await this.email(picker.email, {
+        subject: `${user.name} added you as a picker on Corisio`,
+        body: `Hi ${picker.name},\n\n${user.name} added you as a trusted person who can collect orders for them. We will send you the details when there is an order to pick up.`,
+      });
+    });
+  }
+
+  /** Payment confirmed: the store, the customer and the picker all hear about it. */
+  orderPaid(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      const total = `NGN ${Number(o.total).toLocaleString("en-NG")}`;
+      const collection = o.deliveryType === "DELIVERY" ? "Delivery" : o.pickerName ? `Pickup by ${o.pickerName}` : "Pickup";
+
+      await this.send({
+        userId: o.userId,
+        orderId,
+        channels: ["EMAIL"],
+        subject: `Payment confirmed for order ${o.orderNumber}`,
+        body: `We received your payment of ${total}. ${o.store.name} is preparing your order.`,
+      });
+
+      // Email goes to each owner, WhatsApp once to the store's number.
+      const owners = await this.db.storeMember.findMany({
+        where: { storeId: o.storeId, role: "OWNER", status: "ACTIVE" },
+        select: { userId: true },
+      });
+      for (const { userId } of owners) {
+        await this.send({
+          userId,
+          orderId,
+          channels: ["EMAIL", "IN_APP"],
+          subject: `New order ${o.orderNumber}`,
+          body: `${o.user.name} paid ${total} for order ${o.orderNumber}. ${collection}.`,
+        });
+      }
+      await this.whatsapp(o.store.whatsapp || o.store.phone, orderId, {
+        template: "corisio_store_new_order",
+        params: [o.orderNumber, o.store.name, total, collection],
+      });
+
+      if (o.pickerId || o.pickerEmail) await this.tellPicker(o);
+    });
+  }
+
+  pickerAssigned(orderId: string) {
+    return this.safely(async () => this.tellPicker(await this.load(orderId)));
+  }
+
+  pickerRemoved(orderId: string, picker: Person) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      await this.email(picker.email, {
+        orderId,
+        subject: `You no longer need to collect order ${o.orderNumber}`,
+        body: `Hi ${picker.name},\n\n${o.user.name} removed you from order ${o.orderNumber} at ${o.store.name}. Any pickup code you received no longer works.`,
+      });
+    });
+  }
+
+  readyForPickup(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      const subject = `Order ${o.orderNumber} is ready for pickup`;
+      const body = `Order ${o.orderNumber} is ready for pickup at ${o.store.name}.`;
+      await this.send({ userId: o.userId, orderId, channels: ["EMAIL"], subject, body });
+      if (!o.pickerEmail) return;
+      await this.email(o.pickerEmail, { orderId, subject, body: `${body} Please go with your pickup code.` });
+      await this.whatsapp(o.pickerPhone, orderId, {
+        template: "corisio_order_ready",
+        params: [o.orderNumber, o.store.name],
+      });
+    });
+  }
+
+  collected(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      if (!o.pickerName) return;
+      const body = `Order ${o.orderNumber} from ${o.store.name} was collected by ${o.pickerName}.`;
+      const subject = `Order ${o.orderNumber} collected`;
+      await this.send({ userId: o.userId, orderId, channels: ["EMAIL"], subject, body });
+      if (o.pickerEmail) await this.email(o.pickerEmail, { orderId, subject, body: `${body} Thank you.` });
+      await this.whatsapp(o.user.phone, orderId, {
+        template: "corisio_order_collected",
+        params: [o.orderNumber, o.store.name, o.pickerName],
+      });
+    });
+  }
+
+  cancelled(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      // A picker is only told about an order once it is paid.
+      if (!o.paidAt || !o.pickerEmail) return;
+      await this.email(o.pickerEmail, {
+        orderId,
+        subject: `Order ${o.orderNumber} was cancelled`,
+        body: `Order ${o.orderNumber} at ${o.store.name} was cancelled, so there is nothing to collect. Your pickup code no longer works.`,
+      });
+    });
+  }
+
+  codeLocked(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      await this.send({
+        userId: o.userId,
+        orderId,
+        channels: ["EMAIL"],
+        subject: `Pickup code locked for order ${o.orderNumber}`,
+        body: `Too many wrong codes were entered for order ${o.orderNumber}. Open the order and send your picker a new code.`,
+      });
+    });
+  }
+
+  private load(orderId: string) {
+    return this.db.order.findUniqueOrThrow({ where: { id: orderId }, include: ORDER_INCLUDE });
+  }
+
+  private async tellPicker(o: Awaited<ReturnType<OrderAlertsService["load"]>>) {
+    if (!o.pickerEmail || !o.pickerName || !o.pickupCode) return;
+    await this.email(o.pickerEmail, {
+      orderId: o.id,
+      subject: `Please collect order ${o.orderNumber} for ${o.user.name}`,
+      body: `Hi ${o.pickerName},\n\n${o.user.name} asked you to collect order ${o.orderNumber} from ${o.store.name}.\n\nPickup code: ${o.pickupCode}\n\nThe code works once. Share it with the store only when you collect.`,
+    });
+    await this.whatsapp(o.pickerPhone, o.id, {
+      template: "corisio_picker_assigned",
+      params: [o.pickerName, o.user.name, o.orderNumber, o.store.name, o.pickupCode],
+    });
+  }
+
+  private email(to: string, input: { orderId?: string; subject: string; body: string }) {
+    return this.send({ ...input, channels: ["EMAIL"], recipients: { EMAIL: to } });
+  }
+
+  private whatsapp(to: string | null, orderId: string, message: WhatsappMessage) {
+    console.log(`Sending WhatsApp template "${message.template}" to ${to} for order ${orderId}`);
+    if (!to) return Promise.resolve();
+    return this.send({
+      orderId,
+      channels: ["WHATSAPP"],
+      recipients: { WHATSAPP: to },
+      body: renderWhatsapp(message),
+      metadata: { whatsapp: message },
+    });
+  }
+
+  private send(input: NotifyInput) {
+    const url = input.url ?? this.config.get<string>("FRONTEND_URL");
+    // One failed recipient must not stop the rest.
+    return this.safely(() => this.notifications.notify({ ...input, url: input.userId ? url : undefined }));
+  }
+
+  private async safely(work: () => Promise<unknown>) {
+    try {
+      await work();
+    } catch (err) {
+      this.logger.warn(`Order alert failed: ${(err as Error).message}`);
+    }
+  }
+}

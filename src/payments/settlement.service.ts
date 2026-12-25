@@ -2,6 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import { DatabaseService } from "../database/database.service.js";
 import { Prisma } from "../generated/prisma/client.js";
 import { applyPayment, lockOrder, requestRefund } from "../orders/order-lifecycle.js";
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
 import { PaystackService } from "./paystack.service.js";
 
 export type ProviderResult = {
@@ -19,6 +20,7 @@ export type SettleOutcome = "paid" | "already" | "refund_due" | "not_successful"
  * verify call, the admin re-check and the expiry sweep all come through here, and only the
  * first one changes anything.
  */
+
 @Injectable()
 export class SettlementService {
   private readonly logger = new Logger(SettlementService.name);
@@ -26,6 +28,7 @@ export class SettlementService {
   constructor(
     private db: DatabaseService,
     private paystack: PaystackService,
+    private alerts: OrderAlertsService,
   ) {}
 
   /** Asks Paystack what happened, then records it. */
@@ -84,7 +87,7 @@ export class SettlementService {
 
     const paidAt = result.paidAt ? new Date(result.paidAt) : new Date();
 
-    return this.db.$transaction(async (tx) => {
+    const outcome: SettleOutcome = await this.db.$transaction(async (tx) => {
       // Order first, payment second: the same lock order as cancellation.
       const order = payment.orderId ? await lockOrder(tx, payment.orderId) : null;
 
@@ -105,5 +108,9 @@ export class SettlementService {
       }
       return order ? applyPayment(tx, order, payment, paidAt) : ("paid" as const);
     });
+
+    // Not awaited: Paystack's webhook shouldn't wait for email and WhatsApp.
+    if (outcome === "paid" && payment.orderId) void this.alerts.orderPaid(payment.orderId);
+    return outcome;
   }
 }

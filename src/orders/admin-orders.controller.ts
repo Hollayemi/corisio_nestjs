@@ -14,6 +14,7 @@ import { ListAdminOrdersDto } from "./dto/list-admin-orders.dto.js";
 import { GetAdminOrderStatsDto } from "./dto/get-admin-order-stats.dto.js";
 import { UpdateAdminOrderStatusDto } from "./dto/update-admin-order-status.dto.js";
 import { CancelAdminOrderDto } from "./dto/cancel-admin-order.dto.js";
+import { VerifyPickupDto } from "../pickers/picker.dto.js";
 import { AdminOrdersService } from "./admin-orders.service.js";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard.js";
 import { StoreContextGuard } from "../auth/guards/store-context.guard.js";
@@ -49,6 +50,14 @@ export class AdminOrdersController {
     return {
       message: "Order status updated",
       data: await this.orders.updateStatus(req.storeId, id, dto, req.user.id),
+    };
+  }
+
+  @Post(":id/verify-pickup")
+  async verifyPickup(@Req() req: any, @Param("id") id: string, @Body() dto: VerifyPickupDto) {
+    return {
+      message: "Order collected",
+      data: await this.orders.verifyPickup(req.storeId, id, dto.code, req.user.id),
     };
   }
 

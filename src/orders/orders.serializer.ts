@@ -70,6 +70,10 @@ function paymentAndHandover(o: {
   paidAt: Date | null;
   expiresAt: Date | null;
   deliveryCode: string | null;
+  pickerId: string | null;
+  pickerName: string | null;
+  pickerPhone: string | null;
+  pickupCode: string | null;
   payments: { status: string; authorizationUrl: string | null; createdAt: Date }[];
   refunds?: { status: string }[];
 }) {
@@ -82,6 +86,8 @@ function paymentAndHandover(o: {
     expiresAt: awaitingPayment ? (o.expiresAt?.toISOString() ?? null) : null,
     paymentUrl: awaitingPayment ? (open?.authorizationUrl ?? null) : null,
     deliveryCode: o.paidAt && delivering && o.deliveryType === "DELIVERY" ? o.deliveryCode : null,
+    picker: o.pickerName ? { id: o.pickerId, name: o.pickerName, phone: o.pickerPhone ?? "" } : null,
+    pickupCode: o.paidAt && delivering ? o.pickupCode : null,
     refundStatus: o.refunds?.[0]?.status.toLowerCase() ?? null,
   };
 }
@@ -111,7 +117,6 @@ export function serializeOrderSummary(o: {
 export function serializeOrderDetail(o: OrderWithRelations) {
   return {
     id: o.id,
-    orderNumber: o.orderNumber,
     placedAt: o.placedAt.toISOString(),
     status: toFrontendStatus(o.status),
     deliveryType: o.deliveryType,
@@ -130,9 +135,7 @@ export function serializeOrderDetail(o: OrderWithRelations) {
     discount: Number(o.discount),
     deliveryFee: Number(o.deliveryFee),
     total: Number(o.total),
-    timeline: customerTimeline(o, serializeTimeline(readTimeline(o.timeline))),
-    canCancel: o.status === "PENDING",
-    cancelReason: o.cancelReason ?? null,
+    timeline: serializeTimeline(readTimeline(o.timeline)),
     rating: o.rating
       ? {
           stars: o.rating.stars,
@@ -144,40 +147,9 @@ export function serializeOrderDetail(o: OrderWithRelations) {
     ...paymentAndHandover(o),
   };
 }
-const REFUND_STEP: Record<string, { title: string; description: string; state: "done" | "active" }> = {
-  REQUESTED: { title: "Refund requested", description: "Your refund is waiting for approval.", state: "active" },
-  PROCESSING: { title: "Refund on the way", description: "Your refund has been sent to Paystack.", state: "active" },
-  PROCESSED: { title: "Refund paid", description: "Your refund has been paid.", state: "done" },
-  FAILED: { title: "Refund delayed", description: "Your refund hit a problem. We're working on it.", state: "active" },
-  REJECTED: { title: "Refund not approved", description: "Contact support if you think this is wrong.", state: "done" },
-};
-
-type Step = ReturnType<typeof serializeTimeline>[number];
-
-/** A cancelled order stops where it got to, says it was cancelled, then follows the money back. */
-function customerTimeline(
-  o: { status: string; cancelledAt: Date | null; cancelReason: string | null; refunds?: { status: string }[] },
-  steps: Step[],
-) {
-  if (o.status !== "CANCELLED") return steps;
-  const refund = o.refunds?.[0] ? REFUND_STEP[o.refunds[0].status] : undefined;
-  return [
-    ...steps.filter((s) => s.state === "done").map((s) => ({ ...s, id: s.id as string })),
-    {
-      id: "CANCELLED",
-      title: "Order cancelled",
-      description: o.cancelReason ?? "This order was cancelled.",
-      occurredAt: o.cancelledAt?.toISOString() ?? null,
-      state: "done" as const,
-    },
-    ...(refund ? [{ id: "REFUNDED", occurredAt: null, ...refund }] : []),
-  ];
-}
-
 type OrderForTracking = Prisma.OrderGetPayload<{
   include: {
     items: true;
-    refunds: true;
     payments: true;
   };
 }>;
@@ -238,7 +210,7 @@ export function serializeOrderTracking(order: OrderForTracking) {
     })),
 
     // The tracker itself
-    currentStep: activeStep && order.status !== "CANCELLED"
+    currentStep: activeStep
       ? {
           stepId: activeStep.stepId,
           title: STEP_META[activeStep.stepId].title,
@@ -248,16 +220,14 @@ export function serializeOrderTracking(order: OrderForTracking) {
         }
       : null,
 
-    timeline: customerTimeline(
-      order,
-      timeline.map((s) => ({
-        id: s.stepId,
-        title: STEP_META[s.stepId].title,
-        description: s.note || STEP_META[s.stepId].defaultNote,
-        state: s.state.toLowerCase() as "done" | "active" | "pending",
-        occurredAt: s.at,
-      })),
-    ),
+    timeline: timeline.map((s) => ({
+      id: s.stepId,
+      stepId: s.stepId,
+      title: STEP_META[s.stepId].title,
+      description: s.note || STEP_META[s.stepId].defaultNote,
+      state: s.state.toLowerCase() as "done" | "active" | "pending",
+      occurredAt: s.at,
+    })),
   };
 }
 
