@@ -929,7 +929,10 @@ model Order {
   discount         Decimal      @default(0) @db.Decimal(12, 2)
   deliveryFee      Decimal      @default(0) @db.Decimal(12, 2)
   total            Decimal      @db.Decimal(12, 2)
-  
+  /**
+   * Commission snapshot taken when the order is placed, so later changes to the
+   * platform rate never rewrite history. NULL = no snapshot was taken.
+   */
   commissionRate   Decimal?     @db.Decimal(5, 2)
   commissionAmount Decimal?     @db.Decimal(12, 2)
   status           OrderStatus  @default(PENDING)
@@ -942,35 +945,37 @@ model Order {
   receiverPhone    String
   receiverName     String
   contactEmail     String?
-  
+  /**
+   * Snapshot of the address text at order time; Address record may change later
+   */
   deliveryAddress  String?
   returnWindowDays Int          @default(7)
   placedAt         DateTime     @default(now())
-  
+  /// Set when payment is confirmed. NULL = unpaid: the store can't progress it.
   paidAt           DateTime?
-  
+  /// Unpaid orders are cancelled and their stock returned after this time.
   expiresAt        DateTime?
-  
+  /// Promo counters this order added, so they can be undone if it is never paid.
   promoUsage       Json?
 
-  
+  /// Given only to the customer; the rider types it in to confirm receipt.
   deliveryCode           String?
   deliveryCodeAttempts   Int       @default(0)
   riderId                String?
   assignedAt             DateTime?
   pickedUpAt             DateTime?
-  
+  /// What the dispatch company earns for this order, and Corisio's cut of it. Set at checkout.
   dispatchFee           Decimal?  @db.Decimal(12, 2)
   dispatchCommission    Decimal?  @db.Decimal(12, 2)
   deliveryFailureReason  String?
 
-  
+  /// Someone the customer trusts to collect a pickup order. Details are copied at the time.
   pickerId           String?
   pickerName         String?
   pickerPhone        String?
   pickerEmail        String?
   picker             Picker?   @relation(fields: [pickerId], references: [id], onDelete: SetNull)
-  
+  /// One-time code the picker gives the store. Never shown to store staff.
   pickupCode         String?
   pickupCodeAttempts Int       @default(0)
   pickupCodeUsedAt   DateTime?
@@ -1003,7 +1008,7 @@ model Order {
   @@index([placedAt])
   @@index([status, expiresAt])
   @@index([riderId, status])
-  
+  /// The dispatch company that took this delivery. Null = open to all of them.
   dispatchCompanyId String?
   dispatchCompany   DispatchCompany? @relation(fields: [dispatchCompanyId], references: [id])
 
