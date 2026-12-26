@@ -11,11 +11,16 @@ import {
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard.js";
 import { CurrentUser } from "../common/decorator/current-user.decorator.js";
 import { NotificationsService } from "./notifications.service.js";
+import { WebPushAdapter } from "./channels/webpush.adapter.js";
+import { PushSubscriptionDto, PushUnsubscribeDto } from "./dto/push-subscription.dto.js";
 
 @UseGuards(JwtAuthGuard)
 @Controller("notifications")
 export class NotificationsController {
-  constructor(private svc: NotificationsService) { }
+  constructor(
+    private svc: NotificationsService,
+    private webpush: WebPushAdapter,
+  ) { }
 
   /** The bell dropdown. */
   @Get()
@@ -27,7 +32,7 @@ export class NotificationsController {
       message: "OK",
       data: {
         items: await this.svc.listForUser(u.id, {
-          limit: limit ? parseInt(limit, 10) : 20,
+          limit: Math.min(Math.max(Number(limit) || 20, 1), 50),
         }),
       },
     };
@@ -59,11 +64,15 @@ export class NotificationsController {
   }
 
   /** Browser push registration. Called by the frontend after `PushManager.subscribe()`. */
+  @Get("push/public-key")
+  publicKey() {
+    return { message: "OK", data: { publicKey: this.webpush.publicKey } };
+  }
+
   @Post("push/subscribe")
   async subscribePush(
     @CurrentUser() u: { id: string },
-    @Body()
-    body: { endpoint: string; keys: { p256dh: string; auth: string } },
+    @Body() body: PushSubscriptionDto,
     @Headers("user-agent") ua?: string,
   ) {
     await this.svc.registerPushSubscription(u.id, body, ua);
@@ -73,7 +82,7 @@ export class NotificationsController {
   @Post("push/unsubscribe")
   async unsubscribePush(
     @CurrentUser() u: { id: string },
-    @Body() body: { endpoint: string },
+    @Body() body: PushUnsubscribeDto,
   ) {
     await this.svc.unregisterPushSubscription(u.id, body.endpoint);
     return { message: "Unsubscribed", data: null };

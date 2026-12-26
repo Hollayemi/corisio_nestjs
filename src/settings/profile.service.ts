@@ -31,7 +31,12 @@ export class ProfileService {
     const user = await this.db.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException("User not found");
 
-    if (dto.email && dto.email.toLowerCase() !== user.email) {
+    const emailChanged = !!dto.email && dto.email.toLowerCase() !== user.email;
+    // Sign-in codes go to the email address, so a typo here would lock the account out.
+    if (emailChanged && user.twoFactorEnabled) {
+      throw new BadRequestException("Turn off two-factor before changing your email");
+    }
+    if (dto.email && emailChanged) {
       const clash = await this.db.user.findUnique({
         where: { email: dto.email.toLowerCase() },
       });
@@ -45,6 +50,8 @@ export class ProfileService {
       data: {
         name: dto.name ?? undefined,
         email: dto.email ? dto.email.toLowerCase() : undefined,
+        // The new address hasn't been proven yet
+        emailVerified: emailChanged ? null : undefined,
         bio: dto.bio === undefined ? undefined : dto.bio,
         image: image === undefined ? undefined : image,
       },

@@ -29,6 +29,8 @@ export type NotifyInput = {
     body: string;
     /** Optional CTA URL for email buttons / browser push click target. */
     url?: string;
+    /** Page on the website that the bell entry and push open, e.g. "/orders". */
+    link?: string;
     metadata?: Record<string, unknown>;
     /**
      * Override the recipient per channel.
@@ -67,7 +69,6 @@ export class NotificationsService {
         this.adapters = new Map<NotificationChannelKind, NotificationChannelAdapter>([
             ["EMAIL", email],
             ["SMS", sms],
-            ["IN_APP", webpush],
             ["WHATSAPP", whatsapp],
         ]);
     }
@@ -76,6 +77,13 @@ export class NotificationsService {
 
     async notify(input: NotifyInput): Promise<NotifyResult> {
         const channels = [...new Set(input.channels)];
+        // Anything a person is told by email or text also shows under their bell, except
+        // account emails, which can carry sign-in links.
+        const type = String(input.metadata?.type ?? "");
+        const accountEmail = type.startsWith("AUTH_") && type !== "AUTH_NEW_DEVICE_LOGIN";
+        if (input.userId && channels.length && !channels.includes("IN_APP") && !accountEmail) {
+            channels.push("IN_APP");
+        }
         if (channels.length === 0) {
             return { results: [] };
         }
@@ -97,6 +105,11 @@ export class NotificationsService {
                 this.logger.warn(
                     `No recipient for channel ${channel} (user ${input.userId ?? "anonymous"}) — skipping`,
                 );
+                continue;
+            }
+
+            if (channel === "IN_APP") {
+                results.push(await this.ring(to, input));
                 continue;
             }
 
@@ -211,10 +224,49 @@ export class NotificationsService {
             subject: rendered.subject,
             body: rendered.message,
             url: rendered.url,
+            link: rendered.url?.startsWith("/") ? rendered.url : undefined,
             metadata: { type: key, ...opts.metadata },
         });
     }
 
+
+    /** Puts a message under each person's bell, and pushes it to their devices. */
+    async bell(userIds: string[], message: Omit<NotifyInput, "userId" | "channels">) {
+        for (const userId of new Set(userIds)) {
+            await this.ring(userId, { ...message, userId, channels: ["IN_APP"] });
+        }
+    }
+
+    /** The bell entry is the record; a push that fails or isn't set up doesn't undo it. */
+    private async ring(userId: string, input: NotifyInput): Promise<NotifyResult["results"][number]> {
+        const row = await this.db.notification.create({
+            data: {
+                userId,
+                orderId: input.orderId ?? null,
+                subscriptionId: input.subscriptionId ?? null,
+                channel: "IN_APP",
+                status: NotificationStatus.SENT,
+                sentAt: new Date(),
+                subject: input.subject ?? null,
+                body: input.body,
+                metadata: { ...(input.metadata ?? {}), ...(input.link ? { link: input.link } : {}) } as Prisma.InputJsonValue,
+            },
+        });
+        if (this.webpush.isConfigured() && (await this.wantsPush(userId, input.metadata?.prefKey))) {
+            // Not awaited: a slow push service must not slow the request that caused it.
+            void this.webpush
+                .send({ to: userId, subject: input.subject, body: input.body, url: input.link ?? "/" })
+                .catch((err) => this.logger.warn(`Push to ${userId} failed: ${(err as Error).message}`));
+        }
+        return { channel: "IN_APP", notificationId: row.id, ok: true };
+    }
+
+    /** Respects the "push" switches on the dashboard's notification settings. */
+    private async wantsPush(userId: string, key: unknown) {
+        if (typeof key !== "string") return true;
+        const off = await this.db.notificationPreference.count({ where: { userId, key, push: false } });
+        return off === 0;
+    }
 
     // ─── In-app helpers (the bell icon) ────────────────────────
 
@@ -324,6 +376,7 @@ export class NotificationsService {
             subject: row.subject,
             body: row.body,
             metadata: row.metadata ?? {},
+            link: (row.metadata as { link?: string } | null)?.link ?? null,
             isOpened: row.isOpened,
             createdAt: row.createdAt.toISOString(),
         };

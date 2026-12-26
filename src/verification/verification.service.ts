@@ -13,10 +13,13 @@ export function parseDocumentType(raw: string): VerificationDocumentType {
 }
 
 /** Store owner side of verification: upload documents, then send them for review. */
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
+
 @Injectable()
 export class VerificationService {
   private readonly logger = new Logger(VerificationService.name);
   constructor(
+    private alerts: OrderAlertsService,
     private db: DatabaseService,
     private storage: DocumentStorageService,
   ) {}
@@ -116,6 +119,7 @@ export class VerificationService {
         data: { storeId, actorId: userId, action: "store.verification_submit", entityType: "Store", entityId: storeId, after: { status: "pending", verification: "in_review" } },
       });
     });
+    void this.alerts.verificationSubmitted(storeId);
     return this.view(storeId);
   }
 

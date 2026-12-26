@@ -29,7 +29,7 @@ export class SecurityService {
     return serializeSecurity(user);
   }
 
-  async changePassword(userId: string, dto: ChangeAdminPasswordDto) {
+  async changePassword(userId: string, dto: ChangeAdminPasswordDto, currentSessionId: string | null) {
     if (dto.newPassword !== dto.confirmPassword) {
       throw new BadRequestException("Passwords do not match");
     }
@@ -53,9 +53,9 @@ export class SecurityService {
         where: { id: userId },
         data: { passwordHash: hash, passwordChangedAt: new Date() },
       }),
-      // Revoke every session — the user must log back in on all devices
+      // Every other device has to sign in again
       this.db.adminSession.updateMany({
-        where: { userId, revokedAt: null },
+        where: { userId, revokedAt: null, ...(currentSessionId ? { id: { not: currentSessionId } } : {}) },
         data: { revokedAt: new Date() },
       }),
     ]);

@@ -8,6 +8,7 @@ import { ValidationPipe } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import request from "supertest";
 import { AppModule } from "../src/app.module.js";
+import { OrderAlertsService } from "../src/order-alerts/order-alerts.service.js";
 import { DatabaseService } from "../src/database/database.service.js";
 import { EmailZohoAdapter } from "../src/notification/channels/email-zoho.adapter.js";
 
@@ -217,4 +218,42 @@ it("issues upload tickets that only work for uploading", async () => {
   await api("post", "/auth/upload-ticket", ticket).attach("file", Buffer.from("x"), "x.png").expect(401);
   // The upload route lets the ticket in; the file itself is then rejected as not an image
   await api("post", "/upload", ticket).attach("file", Buffer.from("x"), "x.png").expect(400);
+});
+
+describe("notifications", () => {
+  it("rings platform admins, and only shows people their own", async () => {
+    const admin = await register("bell-admin");
+    const other = await register("bell-other");
+    await db.user.update({ where: { email: `bell-admin-${run}@example.com` }, data: { role: "SUPER_ADMIN" } });
+    const owner = await register("bell-owner");
+    const { store } = await makeStore(owner.token, "Bell");
+
+    await app.get(OrderAlertsService).verificationSubmitted(store.id);
+
+    const list = await api("get", "/notifications", admin.token).expect(200);
+    const [item] = list.body.data.items;
+    expect(item).toMatchObject({ subject: "Store waiting for review", link: `/super-admin/stores/${store.id}`, isOpened: false });
+    expect((await api("get", "/notifications", other.token)).body.data.items.map((n: { id: string }) => n.id)).not.toContain(item.id);
+
+    await api("post", `/notifications/${item.id}/opened`, other.token).expect(201);
+    expect((await api("get", "/notifications/unread-count", admin.token)).body.data.count).toBeGreaterThanOrEqual(1);
+    await api("post", "/notifications/mark-all-opened", admin.token).expect(201);
+    expect((await api("get", "/notifications/unread-count", admin.token)).body.data.count).toBe(0);
+  });
+
+  it("accepts only the browsers' push services", async () => {
+    const user = await register("push");
+    const keys = { p256dh: "a", auth: "b" };
+    await api("post", "/notifications/push/subscribe", user.token).send({ endpoint: "https://169.254.169.254/x", keys }).expect(400);
+    await api("post", "/notifications/push/subscribe", user.token).send({ endpoint: `https://fcm.googleapis.com/fcm/send/${run}`, keys }).expect(201);
+  });
+
+  it("gives non-store staff a profile the settings page can save", async () => {
+    const rider = await register("settings-rider");
+    await db.user.update({ where: { email: `settings-rider-${run}@example.com` }, data: { role: "RIDER" } });
+    const res = await api("get", "/admin/settings/profile", rider.token).expect(200);
+    expect(res.body.data).toMatchObject({ role: "rider", roleLabel: "Rider", canChangeRole: false });
+    await api("patch", "/admin/settings/profile", rider.token).send({ name: "New Name" }).expect(200);
+    await api("get", "/admin/settings/security", rider.token).expect(200);
+  });
 });

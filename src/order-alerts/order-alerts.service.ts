@@ -1,5 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import type { Role, StoreMemberRole } from "../generated/prisma/client.js";
 import { DatabaseService } from "../database/database.service.js";
 import { NotificationsService, type NotifyInput } from "../notification/notifications.service.js";
 import { renderWhatsapp, type WhatsappMessage } from "../notification/channels/whatsapp-templates.js";
@@ -7,6 +8,7 @@ import { renderWhatsapp, type WhatsappMessage } from "../notification/channels/w
 const ORDER_INCLUDE = {
   store: { select: { id: true, name: true, phone: true, whatsapp: true } },
   user: { select: { id: true, name: true, phone: true } },
+  rider: { select: { userId: true } },
 } as const;
 
 type Person = { email: string; name: string };
@@ -46,6 +48,7 @@ export class OrderAlertsService {
         userId: o.userId,
         orderId,
         channels: ["EMAIL"],
+        link: "/orders",
         subject: `Payment confirmed for order ${o.orderNumber}`,
         body: `We received your payment of ${total}. ${o.store.name} is preparing your order.`,
       });
@@ -60,8 +63,25 @@ export class OrderAlertsService {
           userId,
           orderId,
           channels: ["EMAIL", "IN_APP"],
+          link: "/dashboard/orders",
+          metadata: { prefKey: "orders.new" },
           subject: `New order ${o.orderNumber}`,
           body: `${o.user.name} paid ${total} for order ${o.orderNumber}. ${collection}.`,
+        });
+      }
+      await this.ringStore(o.storeId, ["OPERATIONS_MANAGER", "INVENTORY_MANAGER", "SUPPORT"], {
+        orderId,
+        link: "/dashboard/orders",
+        metadata: { prefKey: "orders.new" },
+        subject: `New order ${o.orderNumber}`,
+        body: `${o.user.name} paid ${total} for order ${o.orderNumber}. ${collection}.`,
+      });
+      if (o.deliveryType === "DELIVERY") {
+        await this.ringRoles(["DISPATCHER"], {
+          orderId,
+          link: "/dispatch/orders",
+          subject: "New delivery waiting",
+          body: `Order ${o.orderNumber} from ${o.store.name} needs a rider.`,
         });
       }
       await this.whatsapp(o.store.whatsapp || o.store.phone, orderId, {
@@ -93,7 +113,7 @@ export class OrderAlertsService {
       const o = await this.load(orderId);
       const subject = `Order ${o.orderNumber} is ready for pickup`;
       const body = `Order ${o.orderNumber} is ready for pickup at ${o.store.name}.`;
-      await this.send({ userId: o.userId, orderId, channels: ["EMAIL"], subject, body });
+      await this.send({ userId: o.userId, orderId, channels: ["EMAIL"], link: "/orders", subject, body });
       if (!o.pickerEmail) return;
       await this.email(o.pickerEmail, { orderId, subject, body: `${body} Please go with your pickup code.` });
       await this.whatsapp(o.pickerPhone, orderId, {
@@ -109,7 +129,7 @@ export class OrderAlertsService {
       if (!o.pickerName) return;
       const body = `Order ${o.orderNumber} from ${o.store.name} was collected by ${o.pickerName}.`;
       const subject = `Order ${o.orderNumber} collected`;
-      await this.send({ userId: o.userId, orderId, channels: ["EMAIL"], subject, body });
+      await this.send({ userId: o.userId, orderId, channels: ["EMAIL"], link: "/orders", subject, body });
       if (o.pickerEmail) await this.email(o.pickerEmail, { orderId, subject, body: `${body} Thank you.` });
       await this.whatsapp(o.user.phone, orderId, {
         template: "corisio_order_collected",
@@ -121,6 +141,15 @@ export class OrderAlertsService {
   cancelled(orderId: string) {
     return this.safely(async () => {
       const o = await this.load(orderId);
+      const message = {
+        orderId,
+        metadata: { prefKey: "orders.cancelled" },
+        subject: `Order ${o.orderNumber} was cancelled`,
+        body: `Order ${o.orderNumber} at ${o.store.name} was cancelled.`,
+      };
+      await this.ring([o.userId], { ...message, link: "/orders" });
+      await this.ringStore(o.storeId, undefined, { ...message, link: "/dashboard/orders" });
+      if (o.rider) await this.ring([o.rider.userId], { ...message, link: "/dispatch/rider" });
       // A picker is only told about an order once it is paid.
       if (!o.paidAt || !o.pickerEmail) return;
       await this.email(o.pickerEmail, {
@@ -138,10 +167,100 @@ export class OrderAlertsService {
         userId: o.userId,
         orderId,
         channels: ["EMAIL"],
+        link: "/orders",
         subject: `Pickup code locked for order ${o.orderNumber}`,
         body: `Too many wrong codes were entered for order ${o.orderNumber}. Open the order and send your picker a new code.`,
       });
     });
+  }
+
+  // ─── Deliveries ───
+
+  /** The store has packed a delivery order. */
+  packed(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      await this.ring([o.userId], { orderId, link: "/orders", subject: `Order ${o.orderNumber} is packed`, body: `${o.store.name} has packed your order.` });
+      if (o.rider) {
+        await this.ring([o.rider.userId], { orderId, link: "/dispatch/rider", subject: "Ready to collect", body: `Order ${o.orderNumber} is packed at ${o.store.name}.` });
+      }
+    });
+  }
+
+  riderAssigned(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      if (!o.rider) return;
+      await this.ring([o.rider.userId], { orderId, link: "/dispatch/rider", subject: "New delivery for you", body: `Collect order ${o.orderNumber} from ${o.store.name}.` });
+    });
+  }
+
+  outForDelivery(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      await this.ring([o.userId], { orderId, link: "/orders", subject: `Order ${o.orderNumber} is on the way`, body: "Have your 6-digit delivery code ready for the rider." });
+    });
+  }
+
+  delivered(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      const message = { orderId, metadata: { prefKey: "orders.delivered" }, subject: `Order ${o.orderNumber} delivered`, body: `Order ${o.orderNumber} from ${o.store.name} was delivered.` };
+      await this.ring([o.userId], { ...message, link: "/orders" });
+      await this.ringStore(o.storeId, undefined, { ...message, link: "/dashboard/orders" });
+    });
+  }
+
+  deliveryFailed(orderId: string) {
+    return this.safely(async () => {
+      const o = await this.load(orderId);
+      const desk = await this.db.user.findMany({
+        where: { role: "DISPATCHER", isActive: true, dispatchCompanyId: o.dispatchCompanyId },
+        select: { id: true },
+      });
+      await this.ring(desk.map((u) => u.id), { orderId, link: "/dispatch/orders", subject: "A delivery failed", body: `Order ${o.orderNumber} needs another rider.` });
+    });
+  }
+
+  // ─── Platform admins ───
+
+  verificationSubmitted(storeId: string) {
+    return this.safely(async () => {
+      const store = await this.db.store.findUniqueOrThrow({ where: { id: storeId }, select: { name: true } });
+      await this.ringRoles(["SUPER_ADMIN", "ADMIN"], {
+        link: `/super-admin/stores/${storeId}`,
+        subject: "Store waiting for review",
+        body: `${store.name} sent its verification documents.`,
+      });
+    });
+  }
+
+  withdrawalRequested(from: string, amount: number) {
+    return this.safely(() =>
+      this.ringRoles(["SUPER_ADMIN", "ADMIN", "FINANCE"], {
+        link: "/super-admin/payouts",
+        subject: "Withdrawal request",
+        body: `${from} asked to withdraw NGN ${amount.toLocaleString("en-NG")}.`,
+      }),
+    );
+  }
+
+  private ring(userIds: string[], message: Omit<NotifyInput, "userId" | "channels">) {
+    return this.safely(() => this.notifications.bell(userIds, message));
+  }
+
+  private async ringRoles(roles: Role[], message: Omit<NotifyInput, "userId" | "channels">) {
+    const users = await this.db.user.findMany({ where: { role: { in: roles }, isActive: true }, select: { id: true } });
+    await this.ring(users.map((u) => u.id), message);
+  }
+
+  /** No roles given means everyone on the store's team. */
+  private async ringStore(storeId: string, roles: StoreMemberRole[] | undefined, message: Omit<NotifyInput, "userId" | "channels">) {
+    const members = await this.db.storeMember.findMany({
+      where: { storeId, status: "ACTIVE", ...(roles ? { role: { in: roles } } : {}) },
+      select: { userId: true },
+    });
+    await this.ring(members.map((m) => m.userId), message);
   }
 
   private load(orderId: string) {

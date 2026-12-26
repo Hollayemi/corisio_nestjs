@@ -5,9 +5,9 @@ import { DispatchFinanceController, DispatchFinanceService } from "./dispatch-fi
 import { FinanceModule } from "../finance/finance.module.js";
 import { DeskController, RiderController } from "./dispatch.controller.js";
 import { DispatchService } from "./dispatch.service.js";
-
+import { OrderAlertsModule } from "../order-alerts/order-alerts.module.js";
 @Module({
-  imports: [FinanceModule, NotificationModule],
+  imports: [OrderAlertsModule, FinanceModule, NotificationModule],
   // RiderController first, so /dispatch/rider/... is never read as a desk route.
   controllers: [RiderController, DeskController, DispatchFinanceController],
   providers: [DispatchService, DispatchFinanceService, DatabaseService],

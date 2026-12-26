@@ -36,6 +36,8 @@ export const serializePayout = (p: PayoutRow) => ({
 });
 
 /** Money screens for a store owner: balances, earnings per order, withdrawals, bank account. */
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
+
 @Injectable()
 export class PayoutsService {
   private readonly logger = new Logger(PayoutsService.name);
@@ -43,6 +45,7 @@ export class PayoutsService {
   private readonly lookups = new RateLimiter(10, 60_000);
 
   constructor(
+    private alerts: OrderAlertsService,
     private db: DatabaseService,
     private ledger: LedgerService,
     private banks: BankService,
@@ -233,6 +236,7 @@ export class PayoutsService {
       return created;
     });
 
+    void this.alerts.withdrawalRequested("A store", Number(payout.amount));
     return serializePayout(payout);
   }
 
