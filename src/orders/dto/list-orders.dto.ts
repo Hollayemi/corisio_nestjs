@@ -10,8 +10,8 @@ const FRONTEND_STATUSES = [
 
 export class ListOrdersDto {
   @IsOptional()
-  @IsIn(["orders", "cancelled"])
-  tab?: "orders" | "cancelled";
+  @IsIn(["orders", "cancelled", "current", "unpaid", "completed", "all"])
+  tab?: "orders" | "cancelled" | "current" | "unpaid" | "completed" | "all";
 
   @IsOptional()
   @IsArray()

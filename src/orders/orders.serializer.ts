@@ -9,7 +9,16 @@ const STATUS_MAP: Record<string, string> = {
   DELIVERED: "completed",
   CANCELLED: "cancelled",
   RETURNED: "returned",
+  REFUNDED: "returned",
 };
+
+/** Finer than `status`: what the customer is actually waiting for. */
+function orderStage(status: string, paidAt: Date | null) {
+  if (status === "PENDING") return paidAt ? "preparing" : "awaiting-payment";
+  if (status === "PROCESSING") return "preparing";
+  if (status === "OUT_FOR_DELIVERY") return "on-the-way";
+  return status.toLowerCase();
+}
 
 const TRACK_STEP_MAP: Record<string, string> = {
   PLACED: "placed",
@@ -92,24 +101,38 @@ function paymentAndHandover(o: {
   };
 }
 
-export function serializeOrderSummary(o: {
-  id: string;
-  placedAt: Date;
-  status: string;
-  deliveryType: string;
-  orderNumber: string,
-  items: { quantity: number; lineTotal: Prisma.Decimal }[];
-  subtotal: Prisma.Decimal;
-}) {
-  const itemsCount = o.items.reduce((sum, i) => sum + i.quantity, 0);
+export function serializeOrderSummary(
+  o: Prisma.OrderGetPayload<{
+    include: { items: true; payments: true; store: { select: { name: true; slug: true } } };
+  }>,
+) {
   return {
     id: o.id,
     placedAt: o.placedAt.toISOString(),
+    deliveredAt: o.deliveredAt?.toISOString() ?? null,
     status: toFrontendStatus(o.status),
+    stage: orderStage(o.status, o.paidAt),
     deliveryType: o.deliveryType,
-    itemsCount,
+    deliveryAddress: o.deliveryAddress ?? "",
+    deliveryWindow: o.deliveryWindow ?? null,
     orderNumber: o.orderNumber,
+    store: o.store,
+    itemsCount: o.items.reduce((sum, i) => sum + i.quantity, 0),
+    items: o.items.map((i) => ({
+      id: i.id,
+      name: i.productName,
+      variantLabel: i.variantLabel ?? undefined,
+      unitLabel: i.unitLabel ?? undefined,
+      image: i.image ?? "",
+      price: Number(i.unitPrice),
+      quantity: i.quantity,
+      lineTotal: Number(i.lineTotal),
+    })),
     itemsTotal: Number(o.subtotal),
+    discount: Number(o.discount),
+    deliveryFee: Number(o.deliveryFee),
+    total: Number(o.total),
+    ...paymentAndHandover(o),
   };
 }
 

@@ -593,7 +593,18 @@ export class OrdersService {
       where.status = { in: ["CANCELLED", "RETURNED", "REFUNDED"] };
     } else if (dto.tab === "orders") {
       where.status = { in: ["PENDING", "PROCESSING", "OUT_FOR_DELIVERY", "DELIVERED"] };
-    } else if (dto.status?.length) {
+    } else if (dto.tab === "current") {
+      // Being worked on: everything open except orders still waiting for money
+      where.OR = [
+        { status: { in: ["PROCESSING", "OUT_FOR_DELIVERY"] } },
+        { status: "PENDING", paidAt: { not: null } },
+      ];
+    } else if (dto.tab === "unpaid") {
+      where.status = "PENDING";
+      where.paidAt = null;
+    } else if (dto.tab === "completed") {
+      where.status = "DELIVERED";
+    } else if (!dto.tab && dto.status?.length) {
       where.status = { in: mapFrontendStatuses(dto.status) as any };
     }
 
@@ -602,7 +613,11 @@ export class OrdersService {
         this.db.order.count({ where }),
         this.db.order.findMany({
           where,
-          include: { items: { select: { quantity: true, lineTotal: true } } },
+          include: {
+            items: true,
+            payments: { orderBy: { createdAt: "desc" } },
+            store: { select: { name: true, slug: true } },
+          },
           orderBy: { placedAt: "desc" },
           skip,
           take: pageSize,
