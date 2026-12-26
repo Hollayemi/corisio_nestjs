@@ -21,17 +21,13 @@ import {
   LoginDto,
   RegisterDto,
   ResetPasswordDto,
+  TwoFactorDto,
 } from "./dto/register.dto.js";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard.js";
 import { CurrentUser } from "../common/decorator/current-user.decorator.js";
 import { AuthService } from "./auth.service.js";
+import { clientIp } from "../common/utils/client-ip.js";
 
-
-// With `trust proxy` configured in main.ts, Express resolves req.ip from
-// X-Forwarded-For safely. Never read that header directly: callers can spoof it.
-function clientIp(req: Request): string | undefined {
-  return req.ip ?? req.socket?.remoteAddress ?? undefined;
-}
 
 // Stricter than the global limit: credential endpoints are brute-force targets.
 const AUTH_THROTTLE = { default: { limit: 10, ttl: 60_000 } };
@@ -67,7 +63,17 @@ export class AuthController {
     @Headers("user-agent") userAgent: string | undefined,
     @Req() req: Request,
   ) {
-    return this.auth.loginWithGoogle(dto.idToken, userAgent, clientIp(req));
+    return this.auth.loginWithGoogle(dto.idToken, userAgent, clientIp(req), dto.accountType);
+  }
+
+  @Throttle(AUTH_THROTTLE)
+  @Post("two-factor")
+  twoFactor(
+    @Body() dto: TwoFactorDto,
+    @Headers("user-agent") userAgent: string | undefined,
+    @Req() req: Request,
+  ) {
+    return this.auth.verifyTwoFactor(dto.challenge, dto.code, userAgent, clientIp(req));
   }
 
   // ─────────────────────────────────────────────
@@ -108,10 +114,8 @@ export class AuthController {
     const ok = await this.auth.verifyEmail(token);
 
     // Send them somewhere useful either way.
-    const base = process.env.FRONTEND_URL ?? "http://localhost:3000";
-    const target = ok
-      ? `${base}/login?verified=1`
-      : `${base}/verify-email?error=invalid_token`;
+    const base = process.env.FRONTEND_URL ?? "http://localhost:4000";
+    const target = `${base}/?verified=${ok ? 1 : 0}`;
 
     return { url: target, statusCode: 302 };
   }
@@ -125,6 +129,12 @@ export class AuthController {
   me(@CurrentUser() user: { id: string }) {
     const me = this.auth.me(user.id);
     return me;
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post("upload-ticket")
+  uploadTicket(@CurrentUser() user: { id: string; sid: string | null; memberships?: unknown }) {
+    return this.auth.uploadTicket(user);
   }
 
   @UseGuards(JwtAuthGuard)

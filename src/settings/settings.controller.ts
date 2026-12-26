@@ -1,3 +1,4 @@
+import { StoreRoles } from "../auth/guards/store-roles.decorator.js";
 import {
   BadRequestException,
   Body,
@@ -25,6 +26,7 @@ import { ProfileService } from "./profile.service.js";
 import { SecurityService } from "./security.service.js";
 import { AdminNotificationsService } from "./notifications.service.js";
 import { TeamService } from "./team.service.js";
+import { ROLE_LABELS } from "./settings.constants.js";
 
 import { UpdateAdminProfileDto } from "./dto/update-profile.dto.js";
 import { ChangeAdminPasswordDto } from "./dto/change-password.dto.js";
@@ -161,6 +163,16 @@ export class StoreSettingsController {
     private team: TeamService,
   ) { }
 
+  @Get("roles")
+  listRoles() {
+    return {
+      message: "OK",
+      data: {
+        items: Object.entries(ROLE_LABELS).map(([role, label]) => ({ value: role.toLowerCase(), label })),
+      },
+    };
+  }
+
   // ─── Per-store notification overrides ───────────────────
 
   @Get("notifications")
@@ -188,6 +200,7 @@ export class StoreSettingsController {
 
   // ─── Team ────────────────────────────────────────────────
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Get("team")
   async listTeam(@Req() req: any, @CurrentUser() u: AuthUser) {
     return {
@@ -196,6 +209,7 @@ export class StoreSettingsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Post("team/invite")
   async invite(
     @Req() req: any,
@@ -204,18 +218,20 @@ export class StoreSettingsController {
   ) {
     return {
       message: "Invitation sent",
-      data: await this.team.invite(req.storeId, dto, u.id),
+      data: await this.team.invite(req.storeId, dto, u.id, req.storeRole),
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Post("team/invitations/:id/resend")
   async resend(@Req() req: any, @Param("id") id: string) {
     return {
       message: "Invitation resent",
-      data: await this.team.resend(req.storeId, id),
+      data: await this.team.resend(req.storeId, id, req.storeRole),
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Patch("team/:memberId/status")
   async updateTeamStatus(
     @Req() req: any,
@@ -225,10 +241,11 @@ export class StoreSettingsController {
   ) {
     return {
       message: "Team member updated",
-      data: await this.team.updateStatus(req.storeId, memberId, dto, u.id),
+      data: await this.team.updateStatus(req.storeId, memberId, dto, u.id, req.storeRole),
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Delete("team/:memberId")
   async removeTeamMember(
     @Req() req: any,
@@ -237,7 +254,7 @@ export class StoreSettingsController {
   ) {
     return {
       message: "Team member removed",
-      data: await this.team.remove(req.storeId, memberId, u.id),
+      data: await this.team.remove(req.storeId, memberId, u.id, req.storeRole),
     };
   }
 }

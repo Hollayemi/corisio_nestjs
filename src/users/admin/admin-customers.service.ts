@@ -65,39 +65,26 @@ export class AdminCustomersService {
   }
 
   // ─── Stats ─────────────────────────────────────────────────
-  async stats(dto: GetAdminCustomerStatsDto) {
+  async stats(storeId: string, dto: GetAdminCustomerStatsDto) {
     const range = this.periodRange(dto.period);
     const dateWhere =
       range.gte || range.lte ? { createdAt: range } : {};
 
-    const [totalCustomers, newCustomers, activeCustomers, members] =
-      await Promise.all([
-        this.db.user.count({
-          where: { role: "CUSTOMER" },
-        }),
-        this.db.user.count({
-          where: { role: "CUSTOMER", ...dateWhere },
-        }),
-        // "Active" = has ordered in the last 90 days
-        this.db.user.count({
-          where: {
-            role: "CUSTOMER",
-            customerStatus: "ACTIVE",
-            orders: {
-              some: {
-                placedAt: {
-                  gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000),
-                },
-              },
-            },
-          },
-        }),
-        this.db.user.count({
-          where: {
-            role: "CUSTOMER",
-          },
-        }),
-      ]);
+    // Only people who have ordered from this store
+    const mine: Prisma.UserWhereInput = { role: "CUSTOMER", orders: { some: { storeId } } };
+    const [totalCustomers, newCustomers, activeCustomers] = await Promise.all([
+      this.db.user.count({ where: mine }),
+      this.db.user.count({ where: { ...mine, ...dateWhere } }),
+      // "Active" = has ordered here in the last 90 days
+      this.db.user.count({
+        where: {
+          role: "CUSTOMER",
+          customerStatus: "ACTIVE",
+          orders: { some: { storeId, placedAt: { gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000) } } },
+        },
+      }),
+    ]);
+    const members = totalCustomers;
 
     return {
       totalCustomers: { value: totalCustomers, changePercent: 0 },
@@ -108,7 +95,7 @@ export class AdminCustomersService {
   }
 
   // ─── List ──────────────────────────────────────────────────
-  async list(dto: ListAdminCustomersDto) {
+  async list(storeId: string, dto: ListAdminCustomersDto) {
     const page = dto.page ?? 1;
     const perPage = dto.perPage ?? 20;
     const skip = (page - 1) * perPage;
@@ -117,6 +104,7 @@ export class AdminCustomersService {
 
     const where: Prisma.UserWhereInput = {
       role: "CUSTOMER",
+      AND: [{ orders: { some: { storeId } } }],
     };
 
     // Status filter:
@@ -130,6 +118,7 @@ export class AdminCustomersService {
       where.NOT = {
         orders: {
           some: {
+            storeId,
             placedAt: {
               gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000),
             },
@@ -140,6 +129,7 @@ export class AdminCustomersService {
       where.customerStatus = "ACTIVE";
       where.orders = {
         some: {
+          storeId,
           placedAt: {
             gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000),
           },
@@ -165,7 +155,7 @@ export class AdminCustomersService {
       this.db.user.findMany({
         where,
         include: {
-          orders: { select: { id: true, total: true, placedAt: true } },
+          orders: { where: { storeId }, select: { id: true, total: true, placedAt: true } },
         },
         orderBy: { createdAt: "desc" },
         skip,
@@ -182,16 +172,14 @@ export class AdminCustomersService {
   }
 
   // ─── Detail ────────────────────────────────────────────────
-  async findOne(id: string) {
+  async findOne(storeId: string, id: string) {
     const user = await this.db.user.findFirst({
-      where: { id, role: "CUSTOMER" },
+      where: { id, role: "CUSTOMER", orders: { some: { storeId } } },
       include: {
-        orders: { select: { id: true, total: true, placedAt: true } },
-        addresses: true,
-        activities: {
-          orderBy: { occurredAt: "desc" },
-          take: 30,
-        },
+        orders: { where: { storeId }, select: { id: true, total: true, placedAt: true } },
+        // Addresses and account activity span other stores, so they stay private
+        addresses: { take: 0 },
+        activities: { take: 0, orderBy: { occurredAt: "desc" } },
       },
     });
     if (!user) throw new NotFoundException("Customer not found");
@@ -199,7 +187,7 @@ export class AdminCustomersService {
   }
 
   // ─── Update status ─────────────────────────────────────────
-  async updateStatus(id: string, dto: UpdateAdminCustomerStatusDto) {
+  async updateStatus(storeId: string, id: string, dto: UpdateAdminCustomerStatusDto) {
     if (dto.status === "INACTIVE") {
       throw new BadRequestException(
         "INACTIVE is derived automatically and cannot be set manually",
@@ -240,6 +228,6 @@ export class AdminCustomersService {
     });
 
     // Re-read for the drawer
-    return this.findOne(id);
+    return this.findOne(storeId, id);
   }
 }

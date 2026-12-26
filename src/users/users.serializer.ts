@@ -50,25 +50,6 @@ export function serializeUserProfile(u: UserRow, memberships?: any[]) {
   };
 }
 
-export function serializeSign(u: UserRow, sessionId?: string, memberships?: any[]) {
-  return { 
-    id: u.id,
-    name: u.name,
-    sid: sessionId ?? null,
-    email: u.email,
-    role: u.role,
-    pendingAccountType: u.pendingAccountType,
-    emailVerified: u.emailVerified?.toISOString() ?? null,
-    memberships: memberships?.map((m) => ({
-      storeId: m.store.id,
-      storeName: m.store.name,
-      storeSlug: m.store.slug,
-      role: m.role,
-    })) ?? null,
-  };
-}
-
-
 export function serializeAddress(a: AddressRow) {
   return {
     id: a.id,

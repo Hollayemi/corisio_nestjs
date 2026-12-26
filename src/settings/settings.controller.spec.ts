@@ -1,20 +1,12 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { SettingsController } from './settings.controller.js';
-import { SettingsService } from './settings.service.js';
+import { Test } from "@nestjs/testing";
+import { AdminSettingsController } from "./settings.controller.js";
 
-describe('SettingsController', () => {
-  let controller: SettingsController;
+describe("AdminSettingsController", () => {
+  it("should be defined", async () => {
+    const module = await Test.createTestingModule({ controllers: [AdminSettingsController] })
+      .useMocker(() => ({}))
+      .compile();
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [SettingsController],
-      providers: [SettingsService],
-    }).compile();
-
-    controller = module.get<SettingsController>(SettingsController);
-  });
-
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+    expect(module.get(AdminSettingsController)).toBeDefined();
   });
 });

@@ -3,6 +3,7 @@ import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
 import { PassportModule } from "@nestjs/passport";
 import { AuthController } from "./auth.controller.js";
+import { InvitationsController } from "./invitations.controller.js";
 import { AuthService } from "./auth.service.js";
 import { JwtStrategy } from "./strategies/jwt.strategy.js";
 import { DatabaseService } from "../database/database.service.js";
@@ -24,7 +25,7 @@ import { SmsTermiiAdapter } from "../notification/channels/sms-termii.adapter.js
       }),
     }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, InvitationsController],
   providers: [AuthService, DatabaseService, NotificationsService, JwtStrategy, EmailZohoAdapter,SmsTermiiAdapter, WebPushAdapter, WhatsappCloudAdapter],
   exports: [AuthService],
 })

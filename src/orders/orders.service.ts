@@ -796,6 +796,16 @@ export class OrdersService {
 
     const added: string[] = [];
     const unavailable: string[] = [];
+    // What the client needs to show these lines in its own cart, at today's price.
+    const items: {
+      productId: string;
+      quantity: number;
+      slug: string;
+      name: string;
+      price: number;
+      image: string;
+      variant?: string;
+    }[] = [];
 
     await this.db.$transaction(async (tx) => {
       for (const line of order.items) {
@@ -806,6 +816,7 @@ export class OrdersService {
         }
 
         let stock = product.stock;
+        let price = Number(product.unitPrice);
         if (line.variantId) {
           const v = product.variants.find((x) => x.id === line.variantId);
           if (!v) {
@@ -813,6 +824,7 @@ export class OrdersService {
             continue;
           }
           stock = v.stock;
+          price = Number(v.unitPrice);
         }
 
         if (stock < line.quantity) {
@@ -844,10 +856,24 @@ export class OrdersService {
           });
         }
         added.push(line.id);
+        items.push({
+          productId: product.id,
+          quantity: line.quantity,
+          slug: product.slug,
+          name: product.name,
+          price,
+          image: product.images[0] ?? "",
+          ...(line.variantId ? { variant: line.variantId } : {}),
+        });
       }
     });
 
-    return { cartItemsAdded: added.length, unavailableItemIds: unavailable };
+    return {
+      cartItemsAdded: added.length,
+      unavailableItemIds: unavailable,
+      store: { id: store.id, name: store.name, slug: store.slug, logo: store.logo },
+      items,
+    };
   }
 }
 

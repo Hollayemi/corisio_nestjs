@@ -47,10 +47,10 @@ export class UsersController {
 
   @Patch("password")
   async changePassword(
-    @CurrentUser() user: { id: string },
+    @CurrentUser() user: { id: string; sid: string | null },
     @Body() dto: ChangePasswordDto,
   ) {
-    await this.users.changePassword(user.id, dto);
+    await this.users.changePassword(user.id, dto, user.sid);
     return { message: "Password updated", data: null };
   }
 

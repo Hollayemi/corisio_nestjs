@@ -71,8 +71,8 @@ export class GoogleDto {
   idToken: string;
 
   @IsOptional()
-  @IsEnum(Role)
-  accountType?: Role;
+  @IsEnum(SignupAccountType)
+  accountType?: SignupAccountType;
 }
 
 // ─────────────────────────────────────────────
@@ -155,4 +155,19 @@ export class AcceptInviteDto {
   @IsOptional() @IsString() @MinLength(2) name?: string;
   @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsString() @MinLength(8) password?: string;
+}
+
+export class TwoFactorDto {
+  @IsString()
+  @IsNotEmpty()
+  challenge: string;
+
+  @Matches(/^\d{6}$/, { message: 'Enter the 6-digit code' })
+  code: string;
+}
+
+export class AcceptInvitationDto extends AcceptInviteDto {
+  @IsString()
+  @IsNotEmpty()
+  token: string;
 }

@@ -5,12 +5,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import * as bcrypt from "bcrypt";
 import { OAuth2Client } from "google-auth-library";
-import { randomBytes, createHash } from "crypto";
+import { randomBytes, randomInt, createHash, timingSafeEqual } from "crypto";
 
 import { DatabaseService } from "../database/database.service.js";
 import {
@@ -24,12 +25,24 @@ import {
   SignupAccountType,
   StoreMemberRole,
   StoreStatus,
+  TokenPurpose,
 } from "../generated/prisma/enums.js";
 import { detectDevice } from "../common/utils/device.util.js";
 import { NotificationsService } from "../notification/notifications.service.js";
-import { serializeSign, serializeUserProfile, UserRow } from "../users/users.serializer.js";
+import { serializeUserProfile, UserRow } from "../users/users.serializer.js";
+import { EmailZohoAdapter } from "../notification/channels/email-zoho.adapter.js";
 
 const googleClient = new OAuth2Client(process.env.AUTH_GOOGLE_ID);
+
+const TWO_FACTOR_TTL = 10 * 60 * 1000;
+const TWO_FACTOR_ATTEMPTS = 5;
+
+const hashCode = (challenge: string, code: string) =>
+  createHash("sha256").update(`${challenge}:${code}`).digest("hex");
+
+/** The API's own public address including the /api prefix, however API_URL is written. */
+const apiBase = () => `${(process.env.API_URL ?? "").replace(/\/+$/, "").replace(/\/api$/, "")}/api`;
+import { UPLOAD_TICKET_TTL, UPLOAD_TICKET_USE } from "./upload-ticket.js";
 
 @Injectable()
 export class AuthService {
@@ -37,6 +50,7 @@ export class AuthService {
     private db: DatabaseService,
     private jwt: JwtService,
     private notifications: NotificationsService,
+    private email: EmailZohoAdapter,
   ) { }
 
   // ─────────────────────────────────────────────
@@ -158,7 +172,7 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + 1000 * 60 * 60); // 1 hour
 
     await this.db.passwordResetToken.create({
-      data: { userId: user.id, token, expiresAt },
+      data: { userId: user.id, token, expiresAt, purpose: TokenPurpose.EMAIL_VERIFY },
     });
 
     await this.notifications.notifyTemplate("AUTH_WELCOME", {
@@ -170,7 +184,7 @@ export class AuthService {
       userId: user.id,
       context: {
         firstName: user.name.split(" ")[0],
-        verifyUrl: `${process.env.API_URL}/auth/verify-email?token=${token}`,
+        verifyUrl: `${apiBase()}/auth/verify-email?token=${token}`,
       },
     });
 
@@ -244,21 +258,106 @@ export class AuthService {
       throw new ForbiddenException("Account disabled");
     }
 
-    // ── Success
+    if (user.twoFactorEnabled) return this.startTwoFactor(user);
+
+    return this.completeSignIn(user, userAgent, ip, "Logged in successfully", "Logged in");
+  }
+
+  // ─────────────────────────────────────────────
+  // TWO-FACTOR (a code sent by email)
+  // ─────────────────────────────────────────────
+
+  private async startTwoFactor(user: { id: string; email: string; name: string }) {
+    const challenge = randomBytes(32).toString("hex");
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+
+    // Only the newest code works
+    await this.db.passwordResetToken.updateMany({
+      where: { userId: user.id, purpose: TokenPurpose.TWO_FACTOR, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    await this.db.passwordResetToken.create({
+      data: {
+        userId: user.id,
+        token: challenge,
+        purpose: TokenPurpose.TWO_FACTOR,
+        codeHash: hashCode(challenge, code),
+        expiresAt: new Date(Date.now() + TWO_FACTOR_TTL),
+      },
+    });
+
+    // Sent directly, not through notify(), so the code is never stored in the database
+    const sent = await this.email.send({
+      to: user.email,
+      subject: "Your Corisio sign-in code",
+      body: `Hi ${user.name.split(" ")[0]},\n\nYour sign-in code is ${code}. It expires in 10 minutes. If you didn't try to sign in, change your password.`,
+    });
+    if (!sent.ok) {
+      throw new ServiceUnavailableException("We couldn't email your sign-in code. Please try again shortly.");
+    }
+
+    return {
+      message: "Enter the code we emailed you",
+      data: { twoFactorRequired: true as const, challenge },
+    };
+  }
+
+  async verifyTwoFactor(
+    challenge: string,
+    code: string,
+    userAgent: string | undefined,
+    ip: string | undefined,
+  ) {
+    const invalid = () => new UnauthorizedException("That code is wrong or has expired");
+
+    // Count the attempt first, in one statement, so parallel guesses can't dodge the limit
+    const counted = await this.db.passwordResetToken.updateMany({
+      where: {
+        token: challenge,
+        purpose: TokenPurpose.TWO_FACTOR,
+        usedAt: null,
+        expiresAt: { gt: new Date() },
+        attempts: { lt: TWO_FACTOR_ATTEMPTS },
+      },
+      data: { attempts: { increment: 1 } },
+    });
+    if (counted.count !== 1) throw invalid();
+
+    const record = await this.db.passwordResetToken.findUniqueOrThrow({
+      where: { token: challenge },
+      include: { user: true },
+    });
+    const expected = Buffer.from(record.codeHash ?? "", "hex");
+    const given = Buffer.from(hashCode(challenge, code), "hex");
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) throw invalid();
+
+    const used = await this.db.passwordResetToken.updateMany({
+      where: { id: record.id, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    if (used.count !== 1) throw invalid();
+    if (!record.user.isActive) throw new ForbiddenException("Account disabled");
+
+    return this.completeSignIn(record.user, userAgent, ip, "Logged in with a sign-in code", "Logged in");
+  }
+
+  /** Records the login, opens a session and returns the token. */
+  private async completeSignIn(
+    user: UserRow,
+    userAgent: string | undefined,
+    ip: string | undefined,
+    reason: string,
+    message: string,
+  ) {
+    const device = detectDevice(userAgent);
+
     await this.db.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
     });
 
     await this.db.loginActivity.create({
-      data: {
-        userId: user.id,
-        email,
-        outcome: "SUCCESS",
-        device,
-        ipAddress: ip,
-        reason: "Logged in successfully",
-      },
+      data: { userId: user.id, email: user.email, outcome: "SUCCESS", device, ipAddress: ip, reason },
     });
 
     const { sessionId } = await this.createSession(user, userAgent, ip);
@@ -283,7 +382,7 @@ export class AuthService {
     });
 
     return {
-      message: "Logged in",
+      message,
       data: {
         user: serializeUserProfile(user),
         accessToken: this.sign(user, sessionId, memberships),
@@ -295,7 +394,7 @@ export class AuthService {
           storeStatus: m.store.status,
           role: m.role,
         })),
-        next: this.nextRouteAfterAuth(user, memberships.length),
+        next: this.nextRouteAfterAuth(user as UserRow & { role: Role; pendingAccountType: SignupAccountType | null }, memberships.length),
       },
     };
   }
@@ -308,18 +407,24 @@ export class AuthService {
     idToken: string,
     userAgent: string | undefined,
     ip: string | undefined,
+    accountType?: SignupAccountType,
   ) {
     const ticket = await googleClient.verifyIdToken({
       idToken,
       audience: process.env.AUTH_GOOGLE_ID,
     });
     const payload = ticket.getPayload();
-    if (!payload?.email || !payload.sub)
+    if (!payload?.email || !payload.sub || !payload.email_verified)
       throw new UnauthorizedException("Invalid Google token");
 
     const email = payload.email.toLowerCase();
+    const link = { provider: "google", providerAccountId: payload.sub };
 
-    let user = await this.db.user.findUnique({ where: { email } });
+    const linked = await this.db.oAuthAccount.findUnique({
+      where: { provider_providerAccountId: link },
+      include: { user: true },
+    });
+    let user = linked?.user ?? (await this.db.user.findUnique({ where: { email } }));
 
     if (!user) {
       user = await this.db.user.create({
@@ -329,77 +434,48 @@ export class AuthService {
           image: payload.picture,
           emailVerified: new Date(),
           role: Role.CUSTOMER,
-          // pendingAccountType stays null — Google sign-in has no type step.
-          oauthAccounts: {
-            create: {
-              provider: "google",
-              providerAccountId: payload.sub,
-            },
-          },
+          pendingAccountType: accountType,
+          oauthAccounts: { create: link },
         },
       });
     } else {
+      if (!user.isActive) throw new ForbiddenException("Account disabled");
+
+      // Nobody had proved they own this address until now, so whoever registered it
+      // may not be this person. Drop their password and sessions before linking.
+      if (!user.emailVerified && user.email === email) {
+        user = await this.claimUnverifiedAccount(user.id, null);
+      }
+
       await this.db.oAuthAccount.upsert({
-        where: {
-          provider_providerAccountId: {
-            provider: "google",
-            providerAccountId: payload.sub,
-          },
-        },
+        where: { provider_providerAccountId: link },
         update: {},
-        create: {
-          userId: user.id,
-          provider: "google",
-          providerAccountId: payload.sub,
-        },
+        create: { userId: user.id, ...link },
       });
     }
 
     if (!user.isActive) throw new ForbiddenException("Account disabled");
+    if (user.twoFactorEnabled) return this.startTwoFactor(user);
 
-    await this.db.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
+    return this.completeSignIn(user, userAgent, ip, "Logged in with Google", "Logged in with Google");
+  }
 
-    await this.db.loginActivity.create({
-      data: {
-        userId: user.id,
-        email,
-        outcome: "SUCCESS",
-        device: detectDevice(userAgent),
-        ipAddress: ip,
-        reason: "Logged in with Google",
-      },
-    });
-
-    const { sessionId } = await this.createSession(user, userAgent, ip);
-
-    const memberships = await this.db.storeMember.findMany({
-      where: { userId: user.id, status: "ACTIVE" },
-      include: {
-        store: {
-          select: { id: true, slug: true, name: true, logo: true, status: true },
-        },
-      },
-    });
-
-    return {
-      message: "Logged in with Google",
-      data: {
-        user: this.sanitize(user),
-        accessToken: this.sign(user, sessionId, memberships),
-        memberships: memberships.map((m) => ({
-          storeId: m.store.id,
-          storeSlug: m.store.slug,
-          storeName: m.store.name,
-          storeLogo: m.store.logo,
-          storeStatus: m.store.status,
-          role: m.role,
-        })),
-        next: this.nextRouteAfterAuth(user, memberships.length),
-      },
-    };
+  /**
+   * The real owner of an address has just proved it (Google, or an emailed invite).
+   * Lock out whoever set the account up without proving it.
+   */
+  private async claimUnverifiedAccount(userId: string, passwordHash: string | null) {
+    const now = new Date();
+    const [user] = await this.db.$transaction([
+      this.db.user.update({
+        where: { id: userId },
+        data: { passwordHash, emailVerified: now, passwordChangedAt: now, twoFactorEnabled: false },
+      }),
+      this.db.adminSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: now } }),
+      this.db.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } }),
+      this.db.oAuthAccount.deleteMany({ where: { userId } }),
+    ]);
+    return user;
   }
 
   // ─────────────────────────────────────────────
@@ -460,6 +536,7 @@ export class AuthService {
           status: "ACTIVE",
           acceptedAt: new Date(),
         },
+        include: { store: true },
       });
 
       await tx.auditLog.create({
@@ -525,6 +602,29 @@ export class AuthService {
   }
 
   // ─────────────────────────────────────────────
+  // INVITATIONS
+  // ─────────────────────────────────────────────
+
+  /** What the invite page shows. The token from the email is the credential. */
+  async verifyInvite(token: string) {
+    const invite = await this.db.adminInvitation.findUnique({
+      where: { token: token ?? "" },
+      include: { store: { select: { name: true, status: true } } },
+    });
+    if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt < new Date()) {
+      throw new NotFoundException("Invitation not found");
+    }
+    return {
+      message: "OK",
+      data: {
+        email: invite.email,
+        role: invite.storeRole ?? invite.platformRole,
+        storeName: invite.store?.name ?? null,
+      },
+    };
+  }
+
+  // ─────────────────────────────────────────────
   // ACCEPT INVITATION
   // ─────────────────────────────────────────────
 
@@ -587,6 +687,15 @@ export class AuthService {
       throw new ForbiddenException("Account disabled");
     }
 
+    // Someone else may have registered this address without proving it was theirs
+    if (!isNewUser && !user.emailVerified) {
+      if (!dto.password || dto.password.length < 8) {
+        throw new BadRequestException("Choose a password for your account");
+      }
+      user = await this.claimUnverifiedAccount(user.id, await bcrypt.hash(dto.password, 12));
+      isNewUser = true;
+    }
+
     // 4. Apply the invitation
     const userId = user.id;
     const memberships = await this.db.$transaction(async (tx) => {
@@ -633,6 +742,7 @@ export class AuthService {
       if (isStoreInvite) {
         return tx.storeMember.findMany({
           where: { userId, status: "ACTIVE" },
+          include: { store: true },
         });
       }
 
@@ -665,7 +775,7 @@ export class AuthService {
         message: "Invitation accepted",
         data: {
           user: this.sanitize(refreshed),
-          accessToken: serializeSign(refreshed, sessionId, memberships),
+          accessToken: this.sign(refreshed, sessionId, memberships),
           next: "/dashboard",
         },
       };
@@ -696,7 +806,7 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + 1000 * 60 * 60);
 
     await this.db.passwordResetToken.create({
-      data: { userId: user.id, token, expiresAt },
+      data: { userId: user.id, token, expiresAt, purpose: TokenPurpose.PASSWORD_RESET },
     });
 
     await this.notifications.notifyTemplate("AUTH_PASSWORD_RESET", {
@@ -710,17 +820,18 @@ export class AuthService {
     return { message: "If that email exists, a reset link was sent" };
   }
 
+  /** Confirms the address. It never changes whether the account is enabled. */
   async verifyEmail(token: string) {
     const record = await this.db.passwordResetToken.findUnique({
-      where: { token },
+      where: { token: token ?? "" },
     });
-    if (!record || record.usedAt || record.expiresAt < new Date())
-      throw new NotFoundException("Invalid or expired token");
+    if (!record || record.purpose !== TokenPurpose.EMAIL_VERIFY || record.usedAt || record.expiresAt < new Date())
+      return false;
 
     await this.db.$transaction([
       this.db.user.update({
         where: { id: record.userId },
-        data: { emailVerified: new Date(), isActive: true },
+        data: { emailVerified: new Date() },
       }),
       this.db.passwordResetToken.update({
         where: { id: record.id },
@@ -734,20 +845,28 @@ export class AuthService {
   async resetPassword(token: string, password: string) {
     const record = await this.db.passwordResetToken.findUnique({
       where: { token },
+      include: { user: true },
     });
-    if (!record || record.usedAt || record.expiresAt < new Date())
+    if (!record || record.purpose !== TokenPurpose.PASSWORD_RESET || record.usedAt || record.expiresAt < new Date())
       throw new NotFoundException("Invalid or expired token");
 
     const passwordHash = await bcrypt.hash(password, 12);
+    const now = new Date();
 
     await this.db.$transaction([
       this.db.user.update({
         where: { id: record.userId },
-        data: { passwordHash },
+        // Using an emailed link also proves the address is theirs
+        data: { passwordHash, passwordChangedAt: now, emailVerified: record.user.emailVerified ?? now },
       }),
-      this.db.passwordResetToken.update({
-        where: { id: record.id },
-        data: { usedAt: new Date() },
+      // Sign out everywhere: whoever had the old password loses access
+      this.db.adminSession.updateMany({
+        where: { userId: record.userId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+      this.db.passwordResetToken.updateMany({
+        where: { userId: record.userId, usedAt: null },
+        data: { usedAt: now },
       }),
     ]);
 
@@ -828,6 +947,15 @@ export class AuthService {
     }
 
     return { ...user, memberships: payload.memberships ?? {}, sid: payload.sid ?? null };
+  }
+
+  /** See upload-ticket.ts. */
+  uploadTicket(user: { id: string; sid: string | null; memberships?: unknown }) {
+    const ticket = this.jwt.sign(
+      { id: user.id, sid: user.sid, memberships: user.memberships ?? {}, use: UPLOAD_TICKET_USE },
+      { expiresIn: UPLOAD_TICKET_TTL },
+    );
+    return { message: "Upload ticket", data: { ticket } };
   }
 
   async logout(userId: string, sid: string | null) {

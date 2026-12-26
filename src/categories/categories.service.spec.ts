@@ -1,18 +1,12 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { CategoriesService } from './categories.service.js';
+import { Test } from "@nestjs/testing";
+import { CategoriesService } from "./categories.service.js";
 
-describe('CategoriesService', () => {
-  let service: CategoriesService;
+describe("CategoriesService", () => {
+  it("should be defined", async () => {
+    const module = await Test.createTestingModule({ providers: [CategoriesService] })
+      .useMocker(() => ({}))
+      .compile();
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [CategoriesService],
-    }).compile();
-
-    service = module.get<CategoriesService>(CategoriesService);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+    expect(module.get(CategoriesService)).toBeDefined();
   });
 });

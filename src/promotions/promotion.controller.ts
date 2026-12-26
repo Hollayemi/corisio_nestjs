@@ -1,4 +1,5 @@
 // src/promotions/promotion.controller.ts
+import { StoreRoles } from "../auth/guards/store-roles.decorator.js";
 import {
   Body,
   Controller,
@@ -39,6 +40,7 @@ export class PromotionsController {
     return { message: "OK", data: await this.promotions.findOne(req.storeId, id) };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Post()
   async create(@Req() req: any, @Body() dto: CreatePromotionDto) {
     return {
@@ -47,6 +49,7 @@ export class PromotionsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Patch(":id")
   async update(
     @Req() req: any,
@@ -59,6 +62,7 @@ export class PromotionsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Post(":id/pause")
   async pause(@Req() req: any, @Param("id") id: string) {
     return {
@@ -67,6 +71,7 @@ export class PromotionsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Post(":id/resume")
   async resume(@Req() req: any, @Param("id") id: string) {
     return {
@@ -75,6 +80,7 @@ export class PromotionsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Delete(":id")
   async remove(@Req() req: any, @Param("id") id: string) {
     return {

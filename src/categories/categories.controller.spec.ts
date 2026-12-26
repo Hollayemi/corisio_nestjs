@@ -1,20 +1,12 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { CategoriesController } from './categories.controller.js';
-import { CategoriesService } from './categories.service.js';
+import { Test } from "@nestjs/testing";
+import { PublicCategoriesController } from "./categories.controller.js";
 
-describe('CategoriesController', () => {
-  let controller: CategoriesController;
+describe("PublicCategoriesController", () => {
+  it("should be defined", async () => {
+    const module = await Test.createTestingModule({ controllers: [PublicCategoriesController] })
+      .useMocker(() => ({}))
+      .compile();
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [CategoriesController],
-      providers: [CategoriesService],
-    }).compile();
-
-    controller = module.get<CategoriesController>(CategoriesController);
-  });
-
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+    expect(module.get(PublicCategoriesController)).toBeDefined();
   });
 });

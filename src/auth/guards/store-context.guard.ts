@@ -3,9 +3,11 @@ import {
   ExecutionContext,
   ForbiddenException,
   Injectable,
-  NotFoundException,
 } from "@nestjs/common";
 import { DatabaseService } from "../../database/database.service.js";
+import { assertStoreWritable } from "./store-status.js";
+
+export { StoreMemberGuard } from "./store-member.guard.js";
 
 @Injectable()
 export class StoreContextGuard implements CanActivate {
@@ -16,45 +18,20 @@ export class StoreContextGuard implements CanActivate {
     const user = req.user;
     if (!user) throw new ForbiddenException("Not authenticated");
 
-    const memberships = user.memberships ?? {};
-    const membership =
-      memberships[user.defaultSlug] ?? memberships[Object.keys(memberships)[0]];
+    // Read from the database, not the token: memberships change while a token lives.
+    // An owner who closed a store and opened another must land on the open one.
+    const memberships = await this.db.storeMember.findMany({
+      where: { userId: user.id, status: "ACTIVE" },
+      orderBy: { createdAt: "asc" },
+      include: { store: true },
+    });
+    const membership = memberships.find((m) => m.store.status !== "CLOSED") ?? memberships[0];
     if (!membership) throw new ForbiddenException("Missing store context");
 
-    const store = await this.db.store.findUnique({ where: { slug: membership.storeSlug } });
-    if (!store) { //|| store.status !== "ACTIVE"
-      throw new NotFoundException("Store not found or inactive");
-    }
+    assertStoreWritable(membership.store.status, req.method);
 
-
-    req.store = store;
-    req.storeId = store.id;
-    return true;
-  }
-}
-
-@Injectable()
-export class StoreMemberGuard implements CanActivate {
-  constructor(private db: DatabaseService) {}
-
-  async canActivate(ctx: ExecutionContext) {
-    const req = ctx.switchToHttp().getRequest();
-    const user = req.user;
-    const storeId = req.storeId;
-    if (!storeId) throw new ForbiddenException("Missing store context");
-
-    // Super admins bypass membership
-    if (user.role === "SUPER_ADMIN") {
-      req.storeRole = "OWNER";
-      return true;
-    }
-
-    const member = await this.db.storeMember.findFirst({
-      where: { userId: user.id, storeId, status: "ACTIVE" },
-    });
-    if (!member) throw new ForbiddenException("Not a member of this store");
-
-    req.storeRole = member.role;
+    req.store = membership.store;
+    req.storeId = membership.storeId;
     return true;
   }
 }

@@ -548,10 +548,22 @@ model OAuthAccount {
   @@index([userId])
 }
 
+/// What a one-time token may be used for. A token is only ever accepted for its own purpose.
+enum TokenPurpose {
+  PASSWORD_RESET
+  EMAIL_VERIFY
+  TWO_FACTOR
+}
+
 model PasswordResetToken {
   id        String    @id @default(cuid())
   userId    String
   token     String    @unique
+  purpose   TokenPurpose @default(PASSWORD_RESET)
+  /// SHA-256 of the emailed sign-in code (TWO_FACTOR only).
+  codeHash  String?
+  /// Wrong guesses so far (TWO_FACTOR only).
+  attempts  Int       @default(0)
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())

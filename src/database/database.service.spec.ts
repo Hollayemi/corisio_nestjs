@@ -1,18 +1,12 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { DatabaseService } from './database.service.js';
+import { Test } from "@nestjs/testing";
+import { DatabaseService } from "./database.service.js";
 
-describe('DatabaseService', () => {
-  let service: DatabaseService;
+describe("DatabaseService", () => {
+  it("should be defined", async () => {
+    const module = await Test.createTestingModule({ providers: [DatabaseService] })
+      .useMocker(() => ({}))
+      .compile();
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [DatabaseService],
-    }).compile();
-
-    service = module.get<DatabaseService>(DatabaseService);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+    expect(module.get(DatabaseService)).toBeDefined();
   });
 });

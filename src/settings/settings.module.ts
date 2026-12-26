@@ -1,5 +1,6 @@
 // src/admin-settings/settings.module.ts
 import { Module } from "@nestjs/common";
+import { NotificationModule } from "../notification/notification.module.js";
 import {
   AdminSettingsController,
   StoreSettingsController,
@@ -17,6 +18,7 @@ import { StoreContextGuard } from "../auth/guards/store-context.guard.js";
 import { StoreMemberGuard } from "../auth/guards/store-member.guard.js";
 
 @Module({
+  imports: [NotificationModule],
   controllers: [AdminSettingsController, StoreSettingsController],
   providers: [
     TeamService,

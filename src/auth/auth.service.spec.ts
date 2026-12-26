@@ -1,18 +1,12 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { AuthService } from './auth.service.js';
+import { Test } from "@nestjs/testing";
+import { AuthService } from "./auth.service.js";
 
-describe('AuthService', () => {
-  let service: AuthService;
+describe("AuthService", () => {
+  it("should be defined", async () => {
+    const module = await Test.createTestingModule({ providers: [AuthService] })
+      .useMocker(() => ({}))
+      .compile();
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [AuthService],
-    }).compile();
-
-    service = module.get<AuthService>(AuthService);
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+    expect(module.get(AuthService)).toBeDefined();
   });
 });

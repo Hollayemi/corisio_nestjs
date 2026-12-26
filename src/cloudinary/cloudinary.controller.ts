@@ -6,6 +6,9 @@ import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { CloudinaryService } from './cloudinary.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { Roles } from '../common/decorator/roles.decorator.js';
+import { Role } from '../generated/prisma/enums.js';
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -57,7 +60,10 @@ export class CloudinaryController {
     return { urls };
   }
 
-  // Delete → pass the publicId
+  // Delete → pass the publicId. Nothing records who uploaded a file, so only
+  // platform admins may remove one by id.
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @Delete(':publicId')
   async remove(@Param('publicId') publicId: string, @Query('type') type?: any) {
     return this.cloudinary.delete(publicId, type);

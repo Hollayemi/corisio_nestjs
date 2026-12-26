@@ -1,4 +1,5 @@
 // src/admin-orders/admin-orders.controller.ts
+import { StoreRoles } from "../auth/guards/store-roles.decorator.js";
 import {
   Body,
   Controller,
@@ -41,6 +42,7 @@ export class AdminOrdersController {
     return { message: "OK", data: await this.orders.findOne(req.storeId, id) };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER", "SUPPORT")
   @Patch(":id/status")
   async updateStatus(
     @Req() req: any,
@@ -53,6 +55,7 @@ export class AdminOrdersController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER", "SUPPORT")
   @Post(":id/verify-pickup")
   async verifyPickup(@Req() req: any, @Param("id") id: string, @Body() dto: VerifyPickupDto) {
     return {
@@ -61,6 +64,7 @@ export class AdminOrdersController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER")
   @Post(":id/cancel")
   async cancel(
     @Req() req: any,

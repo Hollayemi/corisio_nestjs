@@ -81,7 +81,7 @@ export class UsersService {
 
   // ─── Password ───────────────────────────────────────────────
 
-  async changePassword(userId: string, dto: ChangePasswordDto) {
+  async changePassword(userId: string, dto: ChangePasswordDto, currentSessionId?: string | null) {
     const user = await this.db.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException("User not found");
     if (!user.passwordHash)
@@ -99,10 +99,18 @@ export class UsersService {
     }
 
     const hash = await bcrypt.hash(dto.newPassword, 12);
-    await this.db.user.update({
-      where: { id: userId },
-      data: { passwordHash: hash },
-    });
+    const now = new Date();
+    await this.db.$transaction([
+      this.db.user.update({
+        where: { id: userId },
+        data: { passwordHash: hash, passwordChangedAt: now },
+      }),
+      // Sign out every other device
+      this.db.adminSession.updateMany({
+        where: { userId, revokedAt: null, ...(currentSessionId ? { NOT: { id: currentSessionId } } : {}) },
+        data: { revokedAt: now },
+      }),
+    ]);
 
     return null;
   }

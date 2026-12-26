@@ -1,6 +1,10 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { createObserveModule } from '@nestjs/observe';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { AppThrottlerGuard } from './common/guards/app-throttler.guard.js';
+import { validateEnv } from './common/config/env.validation.js';
+import { HealthController } from './health.controller.js';
 import { PickersModule } from './pickers/pickers.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
@@ -24,11 +28,11 @@ import { FinanceModule } from './finance/finance.module.js';
 import { DispatchModule } from './dispatch/dispatch.module.js';
 import { VerificationModule } from './verification/verification.module.js';
 
-export const { ObserveModule, ObserveInstrument } = createObserveModule();
-
 @Module({
   imports: [
-    ConfigModule.forRoot({ envFilePath: '.env', isGlobal: true }),
+    ConfigModule.forRoot({ envFilePath: '.env', isGlobal: true, validate: validateEnv }),
+    // Default limit per visitor. Credential routes set a stricter one with @Throttle.
+    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 300 }]),
     DatabaseModule,
     AuthModule,
     CategoriesModule,
@@ -48,13 +52,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     VerificationModule,
     DispatchModule,
     PickersModule,
-    // ObserveModule.forRoot({
-    //   appKey: 'Ovb9DPHg&zOypzWs',
-    //   appSecret: 'v6fzLl22$XB$GbtmzXM^roiVoQefjrK9^ELcx$$nFZnTX',
-    //   serviceId: 'luxol_backend',
-    // }),
   ],
-  controllers: [AppController, CloudinaryController],
-  providers: [AppService],
+  controllers: [AppController, CloudinaryController, HealthController],
+  providers: [AppService, { provide: APP_GUARD, useClass: AppThrottlerGuard }],
 })
 export class AppModule {}

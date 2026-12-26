@@ -144,6 +144,8 @@ export function serializeOrderDetail(o: OrderWithRelations) {
         }
       : null,
     return: computeReturnEligibility(o),
+    // Must match what `cancel` accepts.
+    canCancel: o.status === "PENDING",
     ...paymentAndHandover(o),
   };
 }

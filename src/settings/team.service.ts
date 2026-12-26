@@ -6,7 +6,10 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
+import type { StoreMemberRole } from "../generated/prisma/enums.js";
+import { EmailZohoAdapter } from "../notification/channels/email-zoho.adapter.js";
 import { randomBytes } from "crypto";
 import { InviteAdminUserDto } from "./dto/invite-admin.dto.js";
 import { UpdateTeamStatusDto } from "./dto/update-team-status.dto.js";
@@ -16,9 +19,36 @@ import {
 } from "./settings.constants.js";
 import { DatabaseService } from "../database/database.service.js";
 
+/** Only the owner may invite, suspend or remove a manager. */
+function assertCanActOn(actor: StoreMemberRole, target: StoreMemberRole | null) {
+  if (target === "OPERATIONS_MANAGER" && actor !== "OWNER") {
+    throw new ForbiddenException("Only the store owner can manage operations managers");
+  }
+}
+
 @Injectable()
 export class TeamService {
-  constructor(private db: DatabaseService) {}
+  constructor(
+    private db: DatabaseService,
+    private email: EmailZohoAdapter,
+  ) {}
+
+  /** The raw token only ever leaves the server inside this email. */
+  private async sendInvite(storeId: string, to: string, role: StoreMemberRole, token: string) {
+    const store = await this.db.store.findUniqueOrThrow({ where: { id: storeId }, select: { name: true } });
+    const base = (process.env.FRONTEND_URL ?? "http://localhost:4000").replace(/\/+$/, "");
+    const sent = await this.email.send({
+      to,
+      subject: `Join ${store.name} on Corisio`,
+      body: `You've been invited to join ${store.name} as ${ROLE_LABELS[role]}. The link expires in 7 days.`,
+      url: `${base}/dashboard/auth/invite?token=${token}`,
+    });
+    if (!sent.ok) {
+      throw new ServiceUnavailableException(
+        "The invitation was saved, but the email didn't send. Use Resend to try again.",
+      );
+    }
+  }
 
   // ────────────────────────────────────────────────────────────
   // List team for a store
@@ -91,12 +121,15 @@ export class TeamService {
     storeId: string,
     dto: InviteAdminUserDto,
     invitedById: string,
+    actorRole: StoreMemberRole,
   ) {
     if (!ASSIGNABLE_STAFF_ROLES.includes(dto.role)) {
       throw new BadRequestException(
         "You cannot assign this role. Owners are set at store creation.",
       );
     }
+
+    assertCanActOn(actorRole, dto.role);
 
     const email = dto.email.toLowerCase();
 
@@ -139,7 +172,7 @@ export class TeamService {
       },
     });
 
-    // TODO: send email with `${FRONTEND_URL}/admin/accept-invite?token=${token}`
+    await this.sendInvite(storeId, email, dto.role, token);
 
     return {
       id: `invite_${invitation.id}`,
@@ -158,13 +191,16 @@ export class TeamService {
   // Resend invitation
   // ────────────────────────────────────────────────────────────
 
-  async resend(storeId: string, invitationId: string) {
+  async resend(storeId: string, invitationId: string, actorRole: StoreMemberRole) {
+    // The list shows pending invitations as "invite_<id>"
+    invitationId = invitationId.replace(/^invite_/, "");
     const invite = await this.db.adminInvitation.findFirst({
       where: { id: invitationId, storeId },       // ← tenant filter
     });
     if (!invite || invite.acceptedAt || invite.revokedAt) {
       throw new NotFoundException("Invitation not found");
     }
+    assertCanActOn(actorRole, invite.storeRole);
 
     const token = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
@@ -174,7 +210,7 @@ export class TeamService {
       data: { token, expiresAt },
     });
 
-    // TODO: send the email
+    await this.sendInvite(storeId, invite.email, invite.storeRole!, token);
 
     return { id: `invite_${invitationId}` };
   }
@@ -188,6 +224,7 @@ export class TeamService {
     memberId: string,
     dto: UpdateTeamStatusDto,
     currentUserId: string,
+    actorRole: StoreMemberRole,
   ) {
     const member = await this.db.storeMember.findFirst({
       where: { id: memberId, storeId },           // ← tenant filter
@@ -201,6 +238,7 @@ export class TeamService {
     if (member.role === "OWNER") {
       throw new ForbiddenException("You cannot suspend the store owner");
     }
+    assertCanActOn(actorRole, member.role);
 
     await this.db.storeMember.update({
       where: { id: memberId },
@@ -251,7 +289,17 @@ export class TeamService {
   // Remove member from store (does NOT delete the user)
   // ────────────────────────────────────────────────────────────
 
-  async remove(storeId: string, memberId: string, currentUserId: string) {
+  async remove(storeId: string, memberId: string, currentUserId: string, actorRole: StoreMemberRole) {
+    // Cancelling a pending invitation comes through the same button
+    if (memberId.startsWith("invite_")) {
+      const id = memberId.slice("invite_".length);
+      const invite = await this.db.adminInvitation.findFirst({ where: { id, storeId, acceptedAt: null } });
+      if (!invite) throw new NotFoundException("Invitation not found");
+      assertCanActOn(actorRole, invite.storeRole);
+      await this.db.adminInvitation.update({ where: { id }, data: { revokedAt: new Date() } });
+      return { id: memberId };
+    }
+
     const member = await this.db.storeMember.findFirst({
       where: { id: memberId, storeId },
     });
@@ -263,6 +311,7 @@ export class TeamService {
     if (member.role === "OWNER") {
       throw new ForbiddenException("You cannot remove the store owner");
     }
+    assertCanActOn(actorRole, member.role);
 
     await this.db.storeMember.delete({ where: { id: memberId } });
 

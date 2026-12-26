@@ -1,3 +1,4 @@
+import { StoreWritableGuard } from "../auth/guards/store-writable.guard.js";
 import { Body, Controller, Get, Param, Post, Put, Query, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard.js";
 import type { AuthUser } from "../auth/auth.types.js";
@@ -6,7 +7,7 @@ import { BankAccountDto, PayoutListQueryDto, RequestPayoutDto } from "./finance.
 import { PayoutsService } from "./payouts.service.js";
 
 /** Store owner: earnings, withdrawals and the payout bank account. Every route checks store membership. */
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, StoreWritableGuard)
 @Controller()
 export class PayoutsController {
   constructor(private payouts: PayoutsService) {}

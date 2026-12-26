@@ -3,6 +3,8 @@ import { PassportStrategy } from "@nestjs/passport";
 import { ExtractJwt, Strategy } from "passport-jwt";
 import { AuthService } from "../auth.service.js";
 import { AuthUserWithStores } from "../auth.types.js";
+import type { Request } from "express";
+import { isUploadRequest, UPLOAD_TICKET_USE } from "../upload-ticket.js";
 
 export interface JwtPayload {
   sub: string;
@@ -17,12 +19,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       secretOrKey: process.env.JWT_SECRET!,
       ignoreExpiration: false,
+      passReqToCallback: true,
     });
   }
 
   
-  async validate(payload: AuthUserWithStores) {
+  async validate(req: Request, payload: AuthUserWithStores & { use?: string }) {
     if (!payload?.id) throw new UnauthorizedException();
+    if (
+      payload.use === UPLOAD_TICKET_USE &&
+      !isUploadRequest(req.method, req.path, req.headers["content-type"])
+    ) {
+      throw new UnauthorizedException();
+    }
 
     const user = await this.auth.validate({
       id: payload.id,

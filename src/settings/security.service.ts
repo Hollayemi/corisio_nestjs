@@ -6,6 +6,7 @@ import {
 } from "@nestjs/common";
 import * as bcrypt from "bcrypt";
 import { DatabaseService } from "../database/database.service.js";
+import { EmailZohoAdapter } from "../notification/channels/email-zoho.adapter.js";
 import { ChangeAdminPasswordDto } from "./dto/change-password.dto.js";
 import { SetTwoFactorDto } from "./dto/set-two-factor.dto.js";
 import { ListLoginActivityDto } from "./dto/list-login-activity.dto.js";
@@ -17,7 +18,10 @@ import {
 
 @Injectable()
 export class SecurityService {
-  constructor(private db: DatabaseService) {}
+  constructor(
+    private db: DatabaseService,
+    private email: EmailZohoAdapter,
+  ) {}
 
   async get(userId: string) {
     const user = await this.db.user.findUnique({ where: { id: userId } });
@@ -60,7 +64,10 @@ export class SecurityService {
   }
 
   async setTwoFactor(userId: string, dto: SetTwoFactorDto) {
-    // v2: require TOTP verification before flipping the flag
+    // The code arrives by email, so turning this on without email would lock them out
+    if (dto.enabled && !this.email.isConfigured()) {
+      throw new BadRequestException("Two-factor sign-in isn't available yet");
+    }
     const user = await this.db.user.update({
       where: { id: userId },
       data: { twoFactorEnabled: dto.enabled },

@@ -1,18 +1,12 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { CloudinaryController } from './cloudinary.controller.js';
+import { Test } from "@nestjs/testing";
+import { CloudinaryController } from "./cloudinary.controller.js";
 
-describe('CloudinaryController', () => {
-  let controller: CloudinaryController;
+describe("CloudinaryController", () => {
+  it("should be defined", async () => {
+    const module = await Test.createTestingModule({ controllers: [CloudinaryController] })
+      .useMocker(() => ({}))
+      .compile();
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [CloudinaryController],
-    }).compile();
-
-    controller = module.get<CloudinaryController>(CloudinaryController);
-  });
-
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+    expect(module.get(CloudinaryController)).toBeDefined();
   });
 });

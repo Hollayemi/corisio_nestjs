@@ -1,3 +1,4 @@
+import { StoreWritableGuard } from "../auth/guards/store-writable.guard.js";
 import {
   BadRequestException,
   Body,
@@ -28,7 +29,7 @@ import {
 } from "./dto/store-branch.dto.js";
 import { StoreProfileService } from "./stores.service.js";
 
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, StoreWritableGuard)
 @Controller("stores/:storeId")
 export class StoreProfileController {
   constructor(private stores: StoreProfileService) { }

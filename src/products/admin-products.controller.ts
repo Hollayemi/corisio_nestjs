@@ -1,3 +1,4 @@
+import { StoreRoles } from "../auth/guards/store-roles.decorator.js";
 import {
   BadRequestException,
   Body,
@@ -58,8 +59,9 @@ export class AdminProductsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER")
   @Post()
-  @UseInterceptors(FilesInterceptor("images", 8, { storage: memoryStorage() }))
+  @UseInterceptors(FilesInterceptor("images", 8, { storage: memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }))
   async create(
     @Req() req: any,
     @Body() dto: CreateProductDto,
@@ -83,6 +85,7 @@ export class AdminProductsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER")
   @Patch(":id")
   async update(
     @Req() req: any,
@@ -95,6 +98,7 @@ export class AdminProductsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER")
   @Delete(":id")
   async remove(@Req() req: any, @Param("id") id: string) {
     return {
@@ -103,6 +107,7 @@ export class AdminProductsController {
     };
   }
 
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER")
   @Post(":id/stock")
   async adjustStock(
     @Req() req: any,
