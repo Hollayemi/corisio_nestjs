@@ -25,12 +25,15 @@ type Me = { id: string; name: string; dispatchOwner: boolean };
  * The dispatch company's earnings, bank account and withdrawals. Same rules and response
  * shapes as a store's (finance/payouts.service.ts). Only the company owner gets in.
  */
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
+
 @Injectable()
 export class DispatchFinanceService {
   private readonly logger = new Logger(DispatchFinanceService.name);
   private readonly lookups = new RateLimiter(10, 60_000);
 
   constructor(
+    private alerts: OrderAlertsService,
     private db: DatabaseService,
     private ledger: LedgerService,
     private banks: BankService,
@@ -198,6 +201,7 @@ export class DispatchFinanceService {
       return created;
     });
 
+    void this.alerts.withdrawalRequested("The dispatch company", Number(payout.amount));
     return serializePayout({ ...payout, storeId: "dispatch" } as never);
   }
 

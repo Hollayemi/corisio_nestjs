@@ -7,6 +7,7 @@ import { Prisma } from "../generated/prisma/client.js";
 import { Role } from "../generated/prisma/enums.js";
 import { completeLockedOrder, lockOrder, type LockedOrder } from "../orders/order-lifecycle.js";
 import { advanceTimeline, readTimeline } from "../orders/order-timeline.js";
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
 import type { CreateStaffDto, ListDispatchDto, DispatchView } from "./dispatch.dto.js";
 
 export const MAX_CODE_ATTEMPTS = 5;
@@ -81,8 +82,7 @@ type Actor = { id: string; role: string };
 export class DispatchService {
   constructor(
     private db: DatabaseService,
-    private ledger: LedgerService,
-  ) {}
+    private ledger: LedgerService, private alerts: OrderAlertsService) {}
 
   // ─── Reading ─────────────────────────────────────────────
 
@@ -254,6 +254,7 @@ export class DispatchService {
       if (!order) throw new ConflictException("That delivery is no longer open");
       await this.assignRider(tx, await lockOrder(tx, orderId), riderId, actor);
     });
+    void this.alerts.riderAssigned(orderId);
     return this.one(orderId);
   }
 
@@ -278,8 +279,8 @@ export class DispatchService {
     });
   }
 
-  pickup(orderId: string, actor: Actor) {
-    return this.step(orderId, actor, "pickup", async (tx, order) => {
+  async pickup(orderId: string, actor: Actor) {
+    const result = await this.step(orderId, actor, "pickup", async (tx, order) => {
       if (!order.riderId) throw new ConflictException("Assign a rider first");
       if (order.status !== "PROCESSING") {
         throw new ConflictException(
@@ -297,11 +298,13 @@ export class DispatchService {
         },
       });
     });
+    void this.alerts.outForDelivery(orderId);
+    return result;
   }
 
   /** The delivery didn't happen: the parcel goes back to waiting for a rider. */
-  failed(orderId: string, reason: string, actor: Actor) {
-    return this.step(orderId, actor, "failed", async (tx, order) => {
+  async failed(orderId: string, reason: string, actor: Actor) {
+    const result = await this.step(orderId, actor, "failed", async (tx, order) => {
       if (order.status !== "OUT_FOR_DELIVERY") throw new ConflictException("This order isn't out for delivery");
       const timeline = readTimeline(order.timeline).map((s) =>
         s.stepId === "OUT_FOR_DELIVERY" ? { ...s, state: "ACTIVE" as const, at: null } : s,
@@ -319,6 +322,8 @@ export class DispatchService {
       });
       return { reason, riderId: order.riderId };
     });
+    void this.alerts.deliveryFailed(orderId);
+    return result;
   }
 
   /** The rider types the customer's code. Wrong guesses are counted and capped. */
@@ -344,19 +349,23 @@ export class DispatchService {
       );
     }
 
-    return this.step(orderId, actor, "delivered", async (tx, locked) => {
+    const result = await this.step(orderId, actor, "delivered", async (tx, locked) => {
       if (locked.status !== "OUT_FOR_DELIVERY") throw new ConflictException("This order isn't out for delivery");
       await completeLockedOrder(tx, this.ledger, locked, "Received by the customer, confirmed with the delivery code.");
     });
+    void this.alerts.delivered(orderId);
+    return result;
   }
 
   /** For a customer who can't produce the code. Desk only, with a reason on record. */
-  override(orderId: string, reason: string, actor: Actor) {
-    return this.step(orderId, actor, "delivered_without_code", async (tx, order) => {
+  async override(orderId: string, reason: string, actor: Actor) {
+    const result = await this.step(orderId, actor, "delivered_without_code", async (tx, order) => {
       if (order.status !== "OUT_FOR_DELIVERY") throw new ConflictException("This order isn't out for delivery");
       await completeLockedOrder(tx, this.ledger, order, "Delivery confirmed by the dispatch desk.");
       return { reason };
     });
+    void this.alerts.delivered(orderId);
+    return result;
   }
 
   // ─── Riders and dispatchers ──────────────────────────────

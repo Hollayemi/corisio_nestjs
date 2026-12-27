@@ -22,6 +22,10 @@ export function serializeProfile(user: {
     avatar: user.image ?? null,
     bio: user.bio ?? null,
     platformRole: user.role.toLowerCase(),
+    // Shown read-only: nobody changes their own role here
+    role: user.role.toLowerCase(),
+    roleLabel: user.role.toLowerCase().split("_").map((w) => w[0].toUpperCase() + w.slice(1)).join(" "),
+    canChangeRole: false,
   };
 }
 

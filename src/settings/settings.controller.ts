@@ -45,6 +45,16 @@ export class AdminSettingsController {
     private notifications: AdminNotificationsService,
   ) { }
 
+  @Get("roles")
+  listRoles() {
+    return {
+      message: "OK",
+      data: {
+        items: Object.entries(ROLE_LABELS).map(([role, label]) => ({ value: role.toLowerCase(), label })),
+      },
+    };
+  }
+
   @Get("profile")
   async getProfile(@CurrentUser() u: AuthUser) {
     return { message: "OK", data: await this.profile.get(u.id) };
@@ -84,7 +94,7 @@ export class AdminSettingsController {
   ) {
     return {
       message: "Password changed",
-      data: await this.security.changePassword(u.id, dto),
+      data: await this.security.changePassword(u.id, dto, u.sid),
     };
   }
 
@@ -162,16 +172,6 @@ export class StoreSettingsController {
     private notifications: AdminNotificationsService,
     private team: TeamService,
   ) { }
-
-  @Get("roles")
-  listRoles() {
-    return {
-      message: "OK",
-      data: {
-        items: Object.entries(ROLE_LABELS).map(([role, label]) => ({ value: role.toLowerCase(), label })),
-      },
-    };
-  }
 
   // ─── Per-store notification overrides ───────────────────
 

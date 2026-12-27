@@ -1,6 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import * as webpush from "web-push";
+import webpush from "web-push";
 import {
   NotificationChannelAdapter,
   SendPayload,
@@ -20,6 +20,9 @@ export class WebPushAdapter implements NotificationChannelAdapter {
   readonly kind = "IN_APP" as const; // reuse IN_APP for web push
   private readonly logger = new Logger(WebPushAdapter.name);
 
+  /** Null until all three VAPID settings are present. */
+  publicKey: string | null = null;
+
   constructor(
     private config: ConfigService,
     private db: DatabaseService,
@@ -29,17 +32,20 @@ export class WebPushAdapter implements NotificationChannelAdapter {
     const subject = this.config.get<string>("VAPID_SUBJECT");
 
     if (publicKey && privateKey && subject) {
-      // webpush.setVapidDetails(subject, publicKey, privateKey);
+      try {
+        webpush.setVapidDetails(subject, publicKey, privateKey);
+        this.publicKey = publicKey;
+      } catch (err) {
+        // A typo in these must not stop the API from starting
+        this.logger.error(`VAPID settings are invalid, so web push is off: ${(err as Error).message}`);
+      }
     } else {
       this.logger.warn("VAPID keys not configured — web push will no-op");
     }
   }
 
   isConfigured(): boolean {
-    return Boolean(
-      this.config.get<string>("VAPID_PUBLIC_KEY") &&
-      this.config.get<string>("VAPID_PRIVATE_KEY"),
-    );
+    return this.publicKey !== null;
   }
 
   async send(payload: SendPayload): Promise<SendResult> {
@@ -54,7 +60,7 @@ export class WebPushAdapter implements NotificationChannelAdapter {
     }
 
     const json = JSON.stringify({
-      title: payload.subject ?? "Luxol Market",
+      title: payload.subject ?? "Corisio",
       body: payload.body,
       url: payload.url ?? "/",
       metadata: payload.metadata ?? {},

@@ -2,9 +2,9 @@
 export const NOTIFICATION_TEMPLATES = {
   AUTH_WELCOME: {
     channels: ["EMAIL", "IN_APP"],
-    subject: "Welcome to Luxol Market, {{firstName}}!",
+    subject: "Welcome to Corisio, {{firstName}}!",
     message:
-      "Hi {{firstName}}, welcome to Luxol Market. Your account is ready — start shopping fresh meat, groceries and more. Need help? Just reply to this email.",
+      "Hi {{firstName}}, welcome to Corisio. Your account is ready — start shopping fresh meat, groceries and more. Need help? Just reply to this email.",
     params: { firstName: "string" },
   },
 
@@ -19,7 +19,7 @@ export const NOTIFICATION_TEMPLATES = {
 
   AUTH_PASSWORD_RESET: {
     channels: ["EMAIL"],
-    subject: "Reset your Luxol Market password",
+    subject: "Reset your Corisio password",
     message:
       "Hi {{firstName}}, someone requested a password reset for your account. If this was you, click the button below. The link expires in 1 hour. If not, ignore this email.",
     url: "{{resetUrl}}",
@@ -30,7 +30,7 @@ export const NOTIFICATION_TEMPLATES = {
     channels: ["EMAIL", "SMS"],
     subject: "Your password was changed",
     message:
-      "Hi {{firstName}}, your Luxol Market password was changed on {{changedAt}}. If this wasn't you, contact support immediately.",
+      "Hi {{firstName}}, your Corisio password was changed on {{changedAt}}. If this wasn't you, contact support immediately.",
     params: { firstName: "string", changedAt: "string" },
   },
 
@@ -44,7 +44,7 @@ export const NOTIFICATION_TEMPLATES = {
 
   AUTH_ACCOUNT_SUSPENDED: {
     channels: ["EMAIL"],
-    subject: "Your Luxol Market account has been suspended",
+    subject: "Your Corisio account has been suspended",
     message:
       "Hi {{firstName}}, your account has been suspended. Reason: {{reason}}. Reply to this email if you think this is a mistake.",
     params: { firstName: "string", reason: "string" },
@@ -54,7 +54,7 @@ export const NOTIFICATION_TEMPLATES = {
     channels: ["EMAIL"],
     subject: "Your account has been reactivated",
     message:
-      "Hi {{firstName}}, your Luxol Market account is active again. Welcome back!",
+      "Hi {{firstName}}, your Corisio account is active again. Welcome back!",
     params: { firstName: "string" },
   },
 
@@ -316,9 +316,9 @@ export const NOTIFICATION_TEMPLATES = {
 
   REFERRAL_INVITE: {
     channels: ["EMAIL"],
-    subject: "{{referrerName}} invited you to Luxol Market",
+    subject: "{{referrerName}} invited you to Corisio",
     message:
-      "Hi, {{referrerName}} thinks you'll love Luxol Market — fresh meat, groceries and livestock delivered. Use code {{code}} for ₦{{discount}} off your first order.",
+      "Hi, {{referrerName}} thinks you'll love Corisio — fresh meat, groceries and livestock delivered. Use code {{code}} for ₦{{discount}} off your first order.",
     url: "{{signupUrl}}",
     params: { referrerName: "string", code: "string", discount: "number", signupUrl: "string" },
   },
@@ -486,7 +486,7 @@ export const NOTIFICATION_TEMPLATES = {
   // ─────────────────────────────────────────────────────────────
   NEWSLETTER_SUBSCRIBED: {
     channels: ["EMAIL"],
-    subject: "You're subscribed to Luxol Market",
+    subject: "You're subscribed to Corisio",
     message:
       "Thanks for subscribing. You'll be the first to know about new arrivals and seasonal offers.",
     url: "{{preferencesUrl}}",

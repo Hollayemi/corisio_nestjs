@@ -226,6 +226,7 @@ export class AdminOrdersService {
     });
 
     if (pickupType && dto.status === "OUT_FOR_DELIVERY") void this.alerts.readyForPickup(id);
+    if (!pickupType && dto.status === "PROCESSING") void this.alerts.packed(id);
     return this.findOne(storeId, id);
   }
 
