@@ -103,7 +103,7 @@ export class OrdersService {
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
     const products = await this.db.product.findMany({
       where: { id: { in: productIds }, storeId },
-      include: { variants: true },
+      include: { variants: true, category: { select: { parentId: true } } },
     });
     const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -118,6 +118,7 @@ export class OrdersService {
       quantity: number;
       lineTotal: Prisma.Decimal;
       categoryId: string;
+      categoryParentId: string | null;
     };
 
     const lineItems: LineItem[] = [];
@@ -165,6 +166,7 @@ export class OrdersService {
         quantity: line.quantity,
         lineTotal: new Prisma.Decimal(lineTotal),
         categoryId: product.categoryId,
+        categoryParentId: product.category?.parentId ?? null,
       });
     }
 
@@ -200,7 +202,7 @@ export class OrdersService {
         lineItems.forEach((_, i) => couponCoversLines.add(i));
       } else if (promo.appliesTo === "CATEGORY") {
         lineItems.forEach((li, i) => {
-          if (li.categoryId === promo.categoryId) couponCoversLines.add(i);
+          if (li.categoryId === promo.categoryId || li.categoryParentId === promo.categoryId) couponCoversLines.add(i);
         });
       } else if (promo.appliesTo === "SPECIFIC_PRODUCTS") {
         const allowed = new Set<string>(promo.productIds);
@@ -255,7 +257,9 @@ export class OrdersService {
       const candidates = autoPromos.filter((p) => {
         if (p.usageLimit != null && (p.usedCount ?? 0) >= p.usageLimit) return false;
         if (p.appliesTo === "ALL_ORDERS") return true;
-        if (p.appliesTo === "CATEGORY") return p.categoryId === li.categoryId;
+        if (p.appliesTo === "CATEGORY") {
+          return p.categoryId === li.categoryId || (!!p.categoryId && p.categoryId === li.categoryParentId);
+        }
         if (p.appliesTo === "SPECIFIC_PRODUCTS") {
           return p.productLinks.some((pl) => pl.productId === li.productId);
         }
@@ -376,7 +380,7 @@ export class OrdersService {
           contactEmail: user.email,
           deliveryAddress: deliveryAddressText || null,
           timeline: buildTimeline() as unknown as Prisma.InputJsonValue,
-          items: { create: lineItems.map(({ categoryId, ...rest }) => rest) },
+          items: { create: lineItems.map(({ categoryId, categoryParentId, ...rest }) => rest) },
         },
         include: {
           items: true,

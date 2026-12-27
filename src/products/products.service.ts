@@ -52,6 +52,7 @@ export function resolveStoreProductStatus(
   if (requested === "ACTIVE" && existing !== "ACTIVE" && moderated) return "PENDING_REVIEW";
   return requested;
 }
+import { assertCategoryForProduct, linkStoreCategory } from "../categories/category-rules.js";
 
 @Injectable()
 export class ProductsService {
@@ -69,7 +70,7 @@ export class ProductsService {
   }
 
   private include = {
-    category: { select: { id: true, name: true, slug: true } },
+    category: { select: { id: true, name: true, slug: true, parentId: true } },
     variants: true,
     _count: { select: { orderItems: true } },
   } satisfies Prisma.ProductInclude;
@@ -230,10 +231,14 @@ export class ProductsService {
       ))
       AND (${tag}::text IS NULL OR ${tag}::text = ANY(p.tags))
       AND (${tags}::text[] IS NULL OR p.tags && ${tags}::text[])
-      AND (${categoryId}::text IS NULL OR p."categoryId" = ${categoryId})
+      AND (${categoryId}::text IS NULL OR EXISTS (
+        SELECT 1 FROM "Category" c
+        WHERE c.id = p."categoryId" AND (c.id = ${categoryId} OR c."parentId" = ${categoryId})
+      ))
       AND (${categorySlug}::text IS NULL OR EXISTS (
         SELECT 1 FROM "Category" c
-        WHERE c.id = p."categoryId" AND c.slug = ${categorySlug}
+        LEFT JOIN "Category" parent ON parent.id = c."parentId"
+        WHERE c.id = p."categoryId" AND (c.slug = ${categorySlug} OR parent.slug = ${categorySlug})
       ))
       AND (${minPrice}::numeric IS NULL OR p."unitPrice" >= ${minPrice})
       AND (${maxPrice}::numeric IS NULL OR p."unitPrice" <= ${maxPrice})
@@ -248,7 +253,10 @@ export class ProductsService {
           AND (pr."endAt" IS NULL OR pr."endAt" >= now())
           AND (
             pr."appliesTo" = 'ALL_ORDERS'
-            OR (pr."appliesTo" = 'CATEGORY' AND pr."categoryId" = p."categoryId")
+            OR (pr."appliesTo" = 'CATEGORY' AND EXISTS (
+              SELECT 1 FROM "Category" c3
+              WHERE c3.id = p."categoryId" AND (c3.id = pr."categoryId" OR c3."parentId" = pr."categoryId")
+            ))
             OR (pr."appliesTo" = 'SPECIFIC_PRODUCTS' AND p.id = ANY(pr."productIds"))
           )
       ))
@@ -376,8 +384,14 @@ export class ProductsService {
     };
 
     if (dto.isFeatured !== undefined) where.isFeatured = dto.isFeatured;
-    if (dto.categoryId) where.categoryId = dto.categoryId;
-    if (dto.category) where.category = { slug: dto.category };
+    const categoryFilters: Prisma.ProductWhereInput[] = [];
+    if (dto.categoryId) {
+      categoryFilters.push({ category: { OR: [{ id: dto.categoryId }, { parentId: dto.categoryId }] } });
+    }
+    if (dto.category) {
+      categoryFilters.push({ category: { OR: [{ slug: dto.category }, { parent: { slug: dto.category } }] } });
+    }
+    if (categoryFilters.length) where.AND = categoryFilters;
     if (dto.tag) where.tags = { has: dto.tag };
     if (dto.tags?.length) where.tags = { hasSome: dto.tags };
 
@@ -488,8 +502,14 @@ export class ProductsService {
     const where: Prisma.ProductWhereInput = { storeId };
     if (dto.status) where.status = dto.status;
     if (dto.isFeatured !== undefined) where.isFeatured = dto.isFeatured;
-    if (dto.categoryId) where.categoryId = dto.categoryId;
-    if (dto.category) where.category = { slug: dto.category };
+    const categoryFilters: Prisma.ProductWhereInput[] = [];
+    if (dto.categoryId) {
+      categoryFilters.push({ category: { OR: [{ id: dto.categoryId }, { parentId: dto.categoryId }] } });
+    }
+    if (dto.category) {
+      categoryFilters.push({ category: { OR: [{ slug: dto.category }, { parent: { slug: dto.category } }] } });
+    }
+    if (categoryFilters.length) where.AND = categoryFilters;
     if (dto.tags?.length) where.tags = { hasSome: dto.tags };
 
     if (dto.minPrice != null || dto.maxPrice != null) {
@@ -534,15 +554,10 @@ export class ProductsService {
   }
 
   async create(storeId: string, dto: CreateProductDto) {
-    const link = await this.db.storeCategory.findUnique({
-      where: { storeId_categoryId: { storeId, categoryId: dto.categoryId } },
-    });
-    if (!link) {
-      throw new ForbiddenException("This category is not enabled for your store");
-    }
+    await assertCategoryForProduct(this.db, dto.categoryId);
 
     const baseSlug = slugify(dto.slug ?? dto.name);
-    const slug = await this.uniqueSlug(storeId, baseSlug);
+    const slug = await this.uniqueSlug(baseSlug);
 
     const sku =
       dto.sku ?? (await nextCode(this.db, "product_sku", "SKU", 6, storeId));
@@ -598,20 +613,19 @@ export class ProductsService {
       include: this.include,
     });
 
+    await linkStoreCategory(this.db, storeId, dto.categoryId);
     return serializeProduct(created);
   }
 
-  private async uniqueSlug(storeId: string, base: string): Promise<string> {
+  /** Slugs are unique across the marketplace, so another store's "Fresh beef" counts too. */
+  private async uniqueSlug(base: string, ownId?: string): Promise<string> {
     let slug = base;
     let i = 1;
-    while (
-      await this.db.product.findUnique({
-        where: { storeId_slug: { storeId, slug } },
-      })
-    ) {
+    for (;;) {
+      const clash = await this.db.product.findUnique({ where: { slug }, select: { id: true } });
+      if (!clash || clash.id === ownId) return slug;
       slug = `${base}-${i++}`;
     }
-    return slug;
   }
 
   async update(storeId: string, id: string, dto: UpdateProductDto) {
@@ -624,30 +638,14 @@ export class ProductsService {
     const nextStatus = resolveStoreProductStatus(dto.status, existing.status, await this.isModerated());
 
     if (dto.categoryId && dto.categoryId !== existing.categoryId) {
-      const link = await this.db.storeCategory.findUnique({
-        where: { storeId_categoryId: { storeId, categoryId: dto.categoryId } },
-      });
-      if (!link) {
-        throw new ForbiddenException(
-          "This category is not enabled for your store",
-        );
-      }
+      await assertCategoryForProduct(this.db, dto.categoryId);
+      await linkStoreCategory(this.db, storeId, dto.categoryId);
     }
 
-    let slug: string | undefined;
-    if (dto.slug || dto.name) {
-      const base = slugify(dto.slug ?? dto.name ?? existing.name);
-      slug = base;
-      let i = 1;
-      while (
-        await this.db.product.findFirst({
-          where: { storeId, slug, NOT: { id } },
-          select: { id: true },
-        })
-      ) {
-        slug = `${base}-${i++}`;
-      }
-    }
+    const slug =
+      dto.slug || dto.name
+        ? await this.uniqueSlug(slugify(dto.slug ?? dto.name ?? existing.name), id)
+        : undefined;
 
     if (dto.sku && dto.sku !== existing.sku) {
       const skuClash = await this.db.product.findFirst({

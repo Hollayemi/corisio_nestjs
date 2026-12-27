@@ -60,7 +60,9 @@ export class StoreDiscoveryService {
     }
 
     if (filters.category) {
-      where.categories = { some: { category: { slug: filters.category } } };
+      where.categories = {
+        some: { category: { OR: [{ slug: filters.category }, { parent: { slug: filters.category } }] } },
+      };
     }
 
     // Popularity = delivered orders. Prisma can't order by an aggregate
@@ -245,7 +247,8 @@ export class StoreDiscoveryService {
       AND (${categorySlug}::text IS NULL OR EXISTS (
         SELECT 1 FROM "StoreCategory" sc
         JOIN "Category" c2 ON c2.id = sc."categoryId"
-        WHERE sc."storeId" = s.id AND c2.slug = ${categorySlug}
+        LEFT JOIN "Category" c2p ON c2p.id = c2."parentId"
+        WHERE sc."storeId" = s.id AND (c2.slug = ${categorySlug} OR c2p.slug = ${categorySlug})
       ))
       AND (${radiusMeters}::int IS NULL OR n."distanceKm" <= ${radiusMeters}::int / 1000.0)
     ORDER BY ${orderBy}

@@ -1,4 +1,4 @@
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import {
   IsArray,
   IsBoolean,
@@ -98,7 +98,9 @@ export class CreateProductDto {
   @IsBoolean()
   isFeatured?: boolean;
 
+  // A form with a single tag sends text rather than a list
   @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? [value] : value))
   @IsArray()
   @IsString({ each: true })
   tags?: string[];

@@ -13,6 +13,7 @@ const out = (c: Row) => ({
   name: c.name,
   slug: c.slug,
   parentId: c.parentId,
+  image: c.image,
   productsCount: c._count.products,
   active: c.status === "ACTIVE",
 });
@@ -39,7 +40,7 @@ export class SACategoriesService {
     const name = dto.name.trim();
     const slug = slugify(name);
     if (!slug) throw new BadRequestException("Name must contain letters or numbers");
-    if (dto.parentId) await this.mustExist(dto.parentId);
+    if (dto.parentId) await this.assertParent(dto.parentId);
 
     try {
       return await this.db.$transaction(async (tx) => {
@@ -48,6 +49,7 @@ export class SACategoriesService {
             name,
             slug,
             parentId: dto.parentId || null,
+            image: dto.image ?? null,
             status: dto.active === false ? "INACTIVE" : "ACTIVE",
           },
           include: COUNT,
@@ -76,9 +78,10 @@ export class SACategoriesService {
     }
     if (dto.active !== undefined) data.status = dto.active ? "ACTIVE" : "INACTIVE";
     if (dto.parentId !== undefined) {
-      if (dto.parentId) await this.assertNoCycle(id, dto.parentId);
+      if (dto.parentId) await this.assertParent(dto.parentId, id);
       data.parentId = dto.parentId || null;
     }
+    if (dto.image !== undefined) data.image = dto.image;
     if (Object.keys(data).length === 0) throw new BadRequestException("Nothing to change");
 
     try {
@@ -96,22 +99,34 @@ export class SACategoriesService {
     }
   }
 
-  private async mustExist(id: string) {
-    const c = await this.db.category.findUnique({ where: { id }, select: { id: true } });
-    if (!c) throw new BadRequestException("Parent category not found");
+  /** Only categories with nothing in or under them can go; hide the rest instead. */
+  async remove(id: string, ctx: AuditContext) {
+    const existing = await this.db.category.findUnique({
+      where: { id },
+      include: { _count: { select: { products: true, children: true, promotions: true } } },
+    });
+    if (!existing) throw new NotFoundException("Category not found");
+    const { products, children, promotions } = existing._count;
+    if (products || children || promotions) {
+      throw new BadRequestException(
+        `This category still has ${children} sub-categories, ${products} products and ${promotions} promotions. Hide it instead.`,
+      );
+    }
+    await this.db.$transaction(async (tx) => {
+      await tx.category.delete({ where: { id } });
+      await this.audit.record({ action: "category.delete", entityType: "Category", entityId: id, before: { name: existing.name } }, ctx, tx);
+    });
+    return { id };
   }
 
-  /** A category can't sit under itself or one of its own descendants. */
-  private async assertNoCycle(id: string, parentId: string) {
-    let cursor: string | null = parentId;
-    for (let depth = 0; cursor && depth < 20; depth++) {
-      if (cursor === id) throw new BadRequestException("A category can't be placed under itself or its own sub-categories");
-      const parent: { parentId: string | null } | null = await this.db.category.findUnique({
-        where: { id: cursor },
-        select: { parentId: true },
-      });
-      if (!parent) throw new BadRequestException("Parent category not found");
-      cursor = parent.parentId;
+  /** Two levels only: a parent must be top level, and a category with children stays there. */
+  private async assertParent(parentId: string, id?: string) {
+    if (parentId === id) throw new BadRequestException("A category can't be placed under itself");
+    const parent = await this.db.category.findUnique({ where: { id: parentId }, select: { parentId: true } });
+    if (!parent) throw new BadRequestException("Parent category not found");
+    if (parent.parentId) throw new BadRequestException("Choose a top-level category as the parent");
+    if (id && (await this.db.category.count({ where: { parentId: id } })) > 0) {
+      throw new BadRequestException("This category has sub-categories, so it must stay at the top level");
     }
   }
 

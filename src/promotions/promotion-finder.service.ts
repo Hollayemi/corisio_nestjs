@@ -12,6 +12,13 @@ export class PromotionFinderService {
     categoryIds: string[];
   }): Promise<PromotionLike[]> {
     const now = new Date();
+    const parents = params.categoryIds.length
+      ? await this.db.category.findMany({
+          where: { id: { in: params.categoryIds }, parentId: { not: null } },
+          select: { parentId: true },
+        })
+      : [];
+    const categoryIds = [...params.categoryIds, ...parents.map((c) => c.parentId!)];
     return this.db.promotion.findMany({
       where: {
         storeId: params.storeId,
@@ -22,7 +29,7 @@ export class PromotionFinderService {
           {
             OR: [
               { appliesTo: "ALL_ORDERS" },
-              { appliesTo: "CATEGORY", categoryId: { in: params.categoryIds } },
+              { appliesTo: "CATEGORY", categoryId: { in: categoryIds } },
               {
                 appliesTo: "SPECIFIC_PRODUCTS",
                 productIds: { hasSome: params.ids },

@@ -1,4 +1,4 @@
-import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
+import { IsBoolean, IsOptional, IsString, IsUrl, MaxLength, MinLength } from "class-validator";
 
 export class CreateSACategoryDto {
   @IsString() @MinLength(2) @MaxLength(80)
@@ -10,6 +10,10 @@ export class CreateSACategoryDto {
 
   @IsOptional() @IsBoolean()
   active?: boolean;
+
+  /** A picture already uploaded through /upload */
+  @IsOptional() @IsUrl({ protocols: ["https"], require_protocol: true }) @MaxLength(500)
+  image?: string;
 }
 
 export class UpdateSACategoryDto {
@@ -21,4 +25,8 @@ export class UpdateSACategoryDto {
 
   @IsOptional() @IsBoolean()
   active?: boolean;
+
+  /** A picture already uploaded through /upload */
+  @IsOptional() @IsUrl({ protocols: ["https"], require_protocol: true }) @MaxLength(500)
+  image?: string;
 }

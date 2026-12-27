@@ -10,8 +10,8 @@ const UPLOAD_ROUTES: [methods: string[], path: RegExp][] = [
   [["POST"], /^\/api\/upload(\/bulk)?$/],
   [["POST"], /^\/api\/stores\/[^/]+\/media\/[^/]+$/],
   [["POST"], /^\/api\/stores\/[^/]+\/verification\/documents$/],
-  [["POST"], /^\/api\/admin\/inventory(\/categories)?$/],
-  [["PATCH"], /^\/api\/admin\/inventory(\/categories)?\/[^/]+$/],
+  [["POST"], /^\/api\/admin\/inventory$/],
+  [["PATCH"], /^\/api\/admin\/inventory\/[^/]+$/],
 ];
 
 export function isUploadRequest(method: string, path: string, contentType = ""): boolean {

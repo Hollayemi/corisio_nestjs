@@ -7,7 +7,7 @@ import {
 
 type ProductWithRelations = Prisma.ProductGetPayload<{
   include: {
-    category: { select: { id: true; name: true; slug: true } };
+    category: { select: { id: true; name: true; slug: true; parentId: true } };
     variants: true;
     _count: { select: { orderItems: true } };
     store: {
@@ -36,7 +36,7 @@ export function serializeProduct(
 
   const best = pickBestPromotion(candidates, {
     id: p.id,
-    categoryId: p.categoryId,
+    categoryId: p.categoryId, categoryParentId: p.category?.parentId,
     unitPrice,
   });
 
@@ -87,7 +87,7 @@ export function serializeProduct(
       const vBest = best
         ? pickBestPromotion(candidates, {
           id: p.id,
-          categoryId: p.categoryId,
+          categoryId: p.categoryId, categoryParentId: p.category?.parentId,
           unitPrice: vPrice,
         })
         : null;
@@ -141,12 +141,14 @@ export function serializeCategory(c: {
   displayOrder: number;
   createdAt: Date;
   updatedAt: Date;
+  parentId: string | null;
   _count?: { products: number };
 }) {
   return {
     id: c.id,
     name: c.name,
     slug: c.slug,
+    parentId: c.parentId,
     description: c.description,
     image: c.image,
     status: c.status,

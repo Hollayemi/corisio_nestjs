@@ -86,13 +86,17 @@ export function isPromotionActive(
 /** Does this promotion apply to this product? */
 export function promotionAppliesToProduct(
   promo: Pick<Promotion, "appliesTo" | "categoryId" | "productIds">,
-  product: { id: string; categoryId: string },
+  product: { id: string; categoryId: string; categoryParentId?: string | null },
 ): boolean {
   switch (promo.appliesTo) {
     case "ALL_ORDERS":
       return true;
     case "CATEGORY":
-      return promo.categoryId === product.categoryId;
+      // A promotion on a parent category covers its sub-categories
+      return (
+        promo.categoryId === product.categoryId ||
+        (!!product.categoryParentId && promo.categoryId === product.categoryParentId)
+      );
     case "SPECIFIC_PRODUCTS":
       return promo.productIds.includes(product.id);
   }
@@ -105,7 +109,7 @@ export function promotionAppliesToProduct(
  */
 export function pickBestPromotion(
   candidates: PromotionLike[],
-  product: { id: string; categoryId: string; unitPrice: number },
+  product: { id: string; categoryId: string; categoryParentId?: string | null; unitPrice: number },
 ): PromotionLike | null {
   const tier = { SPECIFIC_PRODUCTS: 3, CATEGORY: 2, ALL_ORDERS: 1 } as const;
 

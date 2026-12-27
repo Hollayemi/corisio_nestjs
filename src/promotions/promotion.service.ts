@@ -208,7 +208,7 @@ export class PromotionsService {
       productRows = await this.db.product.findMany({
         where: {
           storeId,                                // ← tenant filter
-          categoryId: promo.categoryId,
+          category: { OR: [{ id: promo.categoryId }, { parentId: promo.categoryId }] },
           status: "ACTIVE",                       // ← was `isActive: true`
         },
         include: { category: { select: { name: true } } },

@@ -6,6 +6,7 @@ import { AppThrottlerGuard } from './common/guards/app-throttler.guard.js';
 import { validateEnv } from './common/config/env.validation.js';
 import { HealthController } from './health.controller.js';
 import { PickersModule } from './pickers/pickers.module.js';
+import { MapsModule } from './maps/maps.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { DatabaseModule } from './database/database.module.js';
@@ -52,6 +53,7 @@ import { VerificationModule } from './verification/verification.module.js';
     VerificationModule,
     DispatchModule,
     PickersModule,
+    MapsModule,
   ],
   controllers: [AppController, CloudinaryController, HealthController],
   providers: [AppService, { provide: APP_GUARD, useClass: AppThrottlerGuard }],

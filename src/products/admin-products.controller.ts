@@ -87,14 +87,25 @@ export class AdminProductsController {
 
   @StoreRoles("OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER")
   @Patch(":id")
+  @UseInterceptors(FilesInterceptor("images", 8, { storage: memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }))
   async update(
     @Req() req: any,
     @Param("id") id: string,
     @Body() dto: UpdateProductDto,
+    @UploadedFiles() images?: Express.Multer.File[],
   ) {
+    // New pictures replace the old ones; none sent leaves them alone
+    const urls = images?.length ? await this.cloudinary.uploadMany(images) : undefined;
     return {
       message: "Product updated",
-      data: await this.products.update(req.storeId, id, dto),
+      data: await this.products.update(req.storeId, id, {
+        ...dto,
+        unitPrice: dto.unitPrice != null ? Number(dto.unitPrice) : undefined,
+        weight: dto.weight != null ? Number(dto.weight) : undefined,
+        stock: dto.stock != null ? Number(dto.stock) : undefined,
+        reorderLevel: dto.reorderLevel != null ? Number(dto.reorderLevel) : undefined,
+        images: urls,
+      }),
     };
   }
 

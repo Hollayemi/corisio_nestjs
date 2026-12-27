@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard.js";
 import { Audit, type AuditContext } from "../decorators/audit-context.decorator.js";
 import { RequirePermission } from "../decorators/require-permission.decorator.js";
@@ -22,6 +22,12 @@ export class SACategoriesController {
   @RequirePermission(PERMISSIONS.categoriesManage)
   async create(@Body() dto: CreateSACategoryDto, @Audit() ctx: AuditContext) {
     return { message: "Category created", data: await this.categories.create(dto, ctx) };
+  }
+
+  @Delete(":id")
+  @RequirePermission(PERMISSIONS.categoriesManage)
+  async remove(@Param("id") id: string, @Audit() ctx: AuditContext) {
+    return { message: "Category deleted", data: await this.categories.remove(id, ctx) };
   }
 
   @Patch(":id")
