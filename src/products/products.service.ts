@@ -72,6 +72,15 @@ export class ProductsService {
   private include = {
     category: { select: { id: true, name: true, slug: true, parentId: true } },
     variants: true,
+    store: {
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        logo: true,
+        status: true,
+      },
+    },
     _count: { select: { orderItems: true } },
   } satisfies Prisma.ProductInclude;
 
