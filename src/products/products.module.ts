@@ -8,9 +8,11 @@ import { DatabaseService } from "../database/database.service.js";
 import { CloudinaryService } from "../cloudinary/cloudinary.js";
 import { PromotionFinderService } from "../promotions/promotion-finder.service.js";
 import { AdminProductsController } from "./admin-products.controller.js";
+import { OrderAlertsModule } from "../order-alerts/order-alerts.module.js";
 import { GlobalProductsController } from "./global-products.controller.js";
 
 @Module({
+  imports: [OrderAlertsModule],
   controllers: [PublicProductsController, AdminProductsController, GlobalProductsController],
   providers: [ProductsService, DatabaseService, PromotionFinderService, CloudinaryService],
   exports: [ProductsService],

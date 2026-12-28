@@ -32,6 +32,7 @@ const PLATFORM_ONLY_STATUSES: ProductStatus[] = ["PENDING_REVIEW", "REJECTED", "
  * What status a store's create/update may actually produce.
  *  - stores can never set PENDING_REVIEW / REJECTED / SUSPENDED themselves
  *  - a suspended product stays suspended until the platform restores it
+ *  - UNCONFIRMED is set by stock running out, never by hand; leaving it needs no new review
  *  - when the platform moderates products, going live means PENDING_REVIEW first
  *    (editing an already-live product doesn't send it back to review)
  */
@@ -43,15 +44,23 @@ export function resolveStoreProductStatus(
   if (requested && PLATFORM_ONLY_STATUSES.includes(requested)) {
     throw new BadRequestException("Only the Corisio team can set that status");
   }
+  if (requested === "UNCONFIRMED") {
+    if (existing === "UNCONFIRMED") return undefined;
+    throw new BadRequestException("A product becomes Unconfirmed only when it sells out");
+  }
   if (existing === "SUSPENDED") {
     if (requested) {
       throw new ForbiddenException("This product was suspended by Corisio and can't be changed until it is restored");
     }
     return undefined;
   }
-  if (requested === "ACTIVE" && existing !== "ACTIVE" && moderated) return "PENDING_REVIEW";
+  if (requested === "ACTIVE" && existing !== "ACTIVE" && existing !== "UNCONFIRMED" && moderated) {
+    return "PENDING_REVIEW";
+  }
   return requested;
 }
+import { reconcileStockStatus } from "./stock-status.js";
+import { OrderAlertsService } from "../order-alerts/order-alerts.service.js";
 import { assertCategoryForProduct, linkStoreCategory } from "../categories/category-rules.js";
 
 @Injectable()
@@ -59,6 +68,7 @@ export class ProductsService {
   constructor(
     private db: DatabaseService,
     private promotionFinder: PromotionFinderService,
+    private alerts: OrderAlertsService,
   ) { }
 
   private async isModerated() {
@@ -101,7 +111,8 @@ export class ProductsService {
   // ────────────────────────────────────────────────────────────
 
   async listPublic(dto: ListProductsDto, storeId: string) {
-    return this.listStoreScoped(dto, storeId);
+    // Shoppers only ever see live products, whatever they ask for
+    return this.listStoreScoped({ ...dto, status: "ACTIVE" } as ListProductsDto, storeId);
   }
 
   async findBySlug(slug: string, storeId?: string) {
@@ -112,7 +123,7 @@ export class ProductsService {
     if (!p || p.status !== "ACTIVE") throw new NotFoundException("Product not found");
 
     const promotions = await this.promotionFinder.findActiveForProducts({
-      storeId: p.id,
+      storeId: p.storeId,
       ids: [p.id],
       categoryIds: [p.categoryId],
     });
@@ -669,7 +680,7 @@ export class ProductsService {
         await tx.productVariant.deleteMany({ where: { productId: id } });
       }
 
-      return tx.product.update({
+      const saved = await tx.product.update({
         where: { id },
         data: {
           name: dto.name ?? undefined,
@@ -714,6 +725,14 @@ export class ProductsService {
         },
         include: this.include,
       });
+
+      // A stock change made without choosing a status may sell the product out, or bring it back
+      const stockChanged = (dto.stock != null && dto.stock !== existing.stock) || dto.variants !== undefined;
+      if (stockChanged && dto.status === undefined) {
+        await reconcileStockStatus(tx, [id]);
+        return tx.product.findUniqueOrThrow({ where: { id }, include: this.include });
+      }
+      return saved;
     });
 
     return serializeProduct(updated);
@@ -752,36 +771,48 @@ export class ProductsService {
     reason: string,
     reference?: string,
   ) {
-    return this.db.$transaction(async (tx) => {
+    const result = await this.db.$transaction(async (tx) => {
       const product = await tx.product.findFirst({
         where: { id: productId, storeId },
+        include: { variants: { select: { id: true } } },
       });
       if (!product) throw new NotFoundException("Product not found");
+      if (product.variantOption === "PARENT" && product.variants.length) {
+        throw new BadRequestException("This product has variants. Change the stock of each variant instead.");
+      }
 
-      const nextStock = product.stock + delta;
-      if (nextStock < 0) throw new BadRequestException("Stock cannot go negative");
-
-      await tx.product.update({
-        where: { id: productId },
-        data: { stock: nextStock },
+      // Relative, and only if enough is left: a sale may be happening at the same moment
+      const changed = await tx.product.updateMany({
+        where: { id: productId, stock: { gte: -delta } },
+        data: { stock: { increment: delta } },
       });
+      if (changed.count === 0) throw new BadRequestException("Stock cannot go negative");
 
       await tx.stockMovement.create({
         data: { storeId, productId, delta, reason, reference: reference ?? null },
       });
-
-      return { productId, stock: nextStock };
+      await reconcileStockStatus(tx, [productId]);
+      const after = await tx.product.findUniqueOrThrow({
+        where: { id: productId },
+        select: { stock: true, status: true },
+      });
+      return { productId, stock: after.stock, status: after.status };
     });
-  }
 
+    if (delta < 0) void this.alerts.stockDropped([{ productId, taken: -delta }]);
+    return result;
+  }
   async inventoryStats(storeId: string) {
     const [totalProducts, inStock, outOfStock, lowStockRow] = await Promise.all([
-      this.db.product.count({ where: { storeId, status: "ACTIVE" } }),
+      this.db.product.count({ where: { storeId, status: { in: ["ACTIVE", "UNCONFIRMED"] } } }),
       this.db.product.count({
         where: { storeId, status: "ACTIVE", stock: { gt: 0 } },
       }),
       this.db.product.count({
-        where: { storeId, status: "ACTIVE", stock: { lte: 0 } },
+        where: {
+          storeId,
+          OR: [{ status: "UNCONFIRMED" }, { status: "ACTIVE", stock: { lte: 0 } }],
+        },
       }),
       this.db.$queryRaw<Array<{ count: number }>>(Prisma.sql`
       SELECT COUNT(*)::int AS count

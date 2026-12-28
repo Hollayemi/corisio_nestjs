@@ -20,6 +20,7 @@ import { memoryStorage } from "multer";
 import { CreateProductDto } from "./dto/create-product.dto.js";
 import { UpdateProductDto } from "./dto/update-product.dto.js";
 import { ListProductsDto } from "./dto/list-products.dto.js";
+import { AdjustStockDto } from "./dto/adjust-stock.dto.js";
 import { ProductsService } from "./products.service.js";
 import { CloudinaryService } from "../cloudinary/cloudinary.js";
 
@@ -123,7 +124,7 @@ export class AdminProductsController {
   async adjustStock(
     @Req() req: any,
     @Param("id") id: string,
-    @Body() body: { delta: number; reason: string; reference?: string },
+    @Body() body: AdjustStockDto,
   ) {
     return {
       message: "Stock adjusted",

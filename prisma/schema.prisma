@@ -88,6 +88,8 @@ enum ProductStatus {
   PENDING_REVIEW 
   REJECTED       
   SUSPENDED      
+  /** Sold out: hidden from shoppers until the store restocks or decides. */
+  UNCONFIRMED
 }
 
 

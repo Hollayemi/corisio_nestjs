@@ -36,14 +36,14 @@ export const storeStatusOut = (s: StoreStatus) =>
 
 export const PRODUCT_STATUS_IN = {
   pending: [ProductStatus.PENDING_REVIEW],
-  published: [ProductStatus.ACTIVE],
+  published: [ProductStatus.ACTIVE, ProductStatus.UNCONFIRMED],
   rejected: [ProductStatus.REJECTED],
   suspended: [ProductStatus.SUSPENDED],
   draft: [ProductStatus.DRAFT, ProductStatus.INACTIVE],
 } as const;
 export const productStatusOut = (s: ProductStatus) =>
   s === ProductStatus.PENDING_REVIEW ? "pending"
-  : s === ProductStatus.ACTIVE ? "published"
+  : s === ProductStatus.ACTIVE || s === ProductStatus.UNCONFIRMED ? "published"
   : s === ProductStatus.REJECTED ? "rejected"
   : s === ProductStatus.SUSPENDED ? "suspended"
   : "draft";

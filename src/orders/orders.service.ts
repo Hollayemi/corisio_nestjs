@@ -29,6 +29,7 @@ import { OrderExpiryService } from "./order-expiry.service.js";
 import { cancelLockedOrder, holdExpiry, lockOrder, type PromoUsage } from "./order-lifecycle.js";
 import { Prisma, PromotionStatus } from "../generated/prisma/client.js";
 import { nextOrderNumber } from "../common/utils/code.util.js";
+import { reconcileStockStatus } from "../products/stock-status.js";
 import { calculateOrderCommission, lineCommissionPercent, platformCommissionPercent } from "../finance/commission.js";
 import { buildTimeline, canRate, markRated } from "./order-timeline.js";
 
@@ -433,6 +434,8 @@ export class OrdersService {
           },
         });
       }
+
+      await reconcileStockStatus(tx, sorted.map((l) => l.productId));
 
       // Increment usedCount / aggregates on every promo that actually applied
       const promosUsed = new Map<string, number>();
