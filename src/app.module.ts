@@ -22,6 +22,7 @@ import { OrdersModule } from './orders/orders.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { OverviewModule } from './overview/overview.module.js';
 import { SettingsModule } from './settings/settings.module.js';
+import { EmailModule } from './notification/email/email.module.js';
 import { NotificationModule } from './notification/notification.module.js';
 import { StoresModule } from './stores/stores.module.js';
 import { SuperAdminModule } from './super-admin/super-admin.module.js';
@@ -35,6 +36,7 @@ import { VerificationModule } from './verification/verification.module.js';
     // Default limit per visitor. Credential routes set a stricter one with @Throttle.
     ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 300 }]),
     DatabaseModule,
+    EmailModule,
     AuthModule,
     CategoriesModule,
     ProductsModule,

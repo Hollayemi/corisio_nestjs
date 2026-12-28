@@ -3,7 +3,7 @@ import { Test } from "@nestjs/testing";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module.js";
-import { EmailZohoAdapter } from "../src/notification/channels/email-zoho.adapter.js";
+import { EmailSender } from "../src/notification/email/email-sender.js";
 import { DatabaseService } from "../src/database/database.service.js";
 
 describe("maps routes", () => {
@@ -24,7 +24,7 @@ describe("maps routes", () => {
     process.env.MAPS_ROUTE_USER_DAILY_LIMIT = "2";
     vi.stubGlobal("fetch", google);
     const mod = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(EmailZohoAdapter).useValue({ isConfigured: () => false, send: async () => ({ ok: true }) })
+      .overrideProvider(EmailSender).useValue({ isConfigured: () => false, send: async () => ({ ok: true }) })
       .compile();
     app = mod.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));

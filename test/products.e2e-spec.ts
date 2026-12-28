@@ -5,7 +5,7 @@ import request from "supertest";
 import { AppModule } from "../src/app.module.js";
 import { CloudinaryService } from "../src/cloudinary/cloudinary.js";
 import { DatabaseService } from "../src/database/database.service.js";
-import { EmailZohoAdapter } from "../src/notification/channels/email-zoho.adapter.js";
+import { EmailSender } from "../src/notification/email/email-sender.js";
 
 const run = Date.now().toString(36);
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
@@ -21,7 +21,7 @@ beforeAll(async () => {
   const module = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(CloudinaryService)
     .useValue({ upload: async () => "https://img.test/a.png", uploadMany: async (f: unknown[]) => f.map(() => "https://img.test/a.png") })
-    .overrideProvider(EmailZohoAdapter)
+    .overrideProvider(EmailSender)
     .useValue({ isConfigured: () => false, send: async () => ({ ok: true }) })
     .compile();
   app = module.createNestApplication<NestExpressApplication>();
