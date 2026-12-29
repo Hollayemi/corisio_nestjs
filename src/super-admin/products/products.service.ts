@@ -145,7 +145,7 @@ export class SAProductsService {
     if (dto.status === "suspended") {
       const reason = requireReason(dto.reason);
       return this.transition(id, {
-        from: [ProductStatus.ACTIVE], to: ProductStatus.SUSPENDED, action: "product.suspend", reason, ctx,
+        from: [ProductStatus.ACTIVE, ProductStatus.UNCONFIRMED], to: ProductStatus.SUSPENDED, action: "product.suspend", reason, ctx,
         emailSubject: "A product was suspended",
         emailBody: (n) => `"${n}" was suspended and is hidden from customers. Reason: ${reason}`,
       });

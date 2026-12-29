@@ -88,6 +88,8 @@ enum ProductStatus {
   PENDING_REVIEW 
   REJECTED       
   SUSPENDED      
+  /** Sold out: hidden from shoppers until the store restocks or decides. */
+  UNCONFIRMED
 }
 
 
@@ -721,6 +723,8 @@ model Category {
   status       CategoryStatus @default(ACTIVE)
   displayOrder Int            @default(0)
   parentId     String?
+  /** Platform commission for this category. NULL = the parent's, else the platform rate. */
+  commissionRate Decimal?     @db.Decimal(5, 2)
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 
@@ -1039,6 +1043,8 @@ model OrderItem {
   unitPrice    Decimal @db.Decimal(12, 2) 
   quantity     Int
   lineTotal    Decimal @db.Decimal(12, 2)
+  /** The rate this line was charged when the order was placed. */
+  commissionRate Decimal? @db.Decimal(5, 2)
 
   order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product         @relation(fields: [productId], references: [id])

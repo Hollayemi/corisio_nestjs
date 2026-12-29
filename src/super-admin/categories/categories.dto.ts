@@ -1,4 +1,4 @@
-import { IsBoolean, IsOptional, IsString, IsUrl, MaxLength, MinLength } from "class-validator";
+import { IsBoolean, IsNumber, IsOptional, IsString, IsUrl, Max, MaxLength, Min, MinLength } from "class-validator";
 
 export class CreateSACategoryDto {
   @IsString() @MinLength(2) @MaxLength(80)
@@ -14,6 +14,10 @@ export class CreateSACategoryDto {
   /** A picture already uploaded through /upload */
   @IsOptional() @IsUrl({ protocols: ["https"], require_protocol: true }) @MaxLength(500)
   image?: string;
+
+  /** Percent. null = use the parent's rate, else the platform rate. */
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  commissionRate?: number | null;
 }
 
 export class UpdateSACategoryDto {
@@ -29,4 +33,8 @@ export class UpdateSACategoryDto {
   /** A picture already uploaded through /upload */
   @IsOptional() @IsUrl({ protocols: ["https"], require_protocol: true }) @MaxLength(500)
   image?: string;
+
+  /** Percent. null = use the parent's rate, else the platform rate. */
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  commissionRate?: number | null;
 }

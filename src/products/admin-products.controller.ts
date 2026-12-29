@@ -10,16 +10,21 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from "@nestjs/common";
-import { FilesInterceptor } from "@nestjs/platform-express";
+import { Throttle } from "@nestjs/throttler";
+import { FileInterceptor, FilesInterceptor } from "@nestjs/platform-express";
 import { memoryStorage } from "multer";
 
 import { CreateProductDto } from "./dto/create-product.dto.js";
 import { UpdateProductDto } from "./dto/update-product.dto.js";
 import { ListProductsDto } from "./dto/list-products.dto.js";
+import { AdjustStockDto } from "./dto/adjust-stock.dto.js";
+import { ImportProductsDto } from "./dto/import-products.dto.js";
+import { ProductImportService } from "./import/product-import.service.js";
 import { ProductsService } from "./products.service.js";
 import { CloudinaryService } from "../cloudinary/cloudinary.js";
 
@@ -33,6 +38,7 @@ export class AdminProductsController {
   constructor(
     private products: ProductsService,
     private cloudinary: CloudinaryService,
+    private imports: ProductImportService,
   ) { }
 
   @Get()
@@ -85,6 +91,24 @@ export class AdminProductsController {
     };
   }
 
+  /** Many products at once from a .csv or .xlsx file. Send dryRun=true to check it first. */
+  @StoreRoles("OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER")
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post("import")
+  @UseInterceptors(FileInterceptor("file", { storage: memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } }))
+  async import(
+    @Req() req: any,
+    @Body() dto: ImportProductsDto,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file) throw new BadRequestException("Choose a .csv or .xlsx file");
+    const data = await this.imports.run(req.storeId, file, {
+      dryRun: dto.dryRun === "true",
+      publishWithoutImages: dto.publishWithoutImages === "true",
+    });
+    return { message: data.dryRun ? "File checked" : "Import finished", data };
+  }
+
   @StoreRoles("OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER")
   @Patch(":id")
   @UseInterceptors(FilesInterceptor("images", 8, { storage: memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }))
@@ -123,7 +147,7 @@ export class AdminProductsController {
   async adjustStock(
     @Req() req: any,
     @Param("id") id: string,
-    @Body() body: { delta: number; reason: string; reference?: string },
+    @Body() body: AdjustStockDto,
   ) {
     return {
       message: "Stock adjusted",

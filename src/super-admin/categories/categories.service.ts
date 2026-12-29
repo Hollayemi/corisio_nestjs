@@ -1,8 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "../../generated/prisma/client.js";
 import { DatabaseService } from "../../database/database.service.js";
 import { slugify } from "../../common/utils/slug.util.js";
 import { AuditService } from "../audit/audit.service.js";
+import { PERMISSIONS, roleHasPermission } from "../permissions.js";
 import type { AuditContext } from "../decorators/audit-context.decorator.js";
 import type { CreateSACategoryDto, UpdateSACategoryDto } from "./categories.dto.js";
 
@@ -14,6 +15,7 @@ const out = (c: Row) => ({
   slug: c.slug,
   parentId: c.parentId,
   image: c.image,
+  commissionRate: c.commissionRate === null ? null : Number(c.commissionRate),
   productsCount: c._count.products,
   active: c.status === "ACTIVE",
 });
@@ -40,6 +42,7 @@ export class SACategoriesService {
     const name = dto.name.trim();
     const slug = slugify(name);
     if (!slug) throw new BadRequestException("Name must contain letters or numbers");
+    if (dto.commissionRate != null) this.assertCanSetCommission(ctx);
     if (dto.parentId) await this.assertParent(dto.parentId);
 
     try {
@@ -50,6 +53,7 @@ export class SACategoriesService {
             slug,
             parentId: dto.parentId || null,
             image: dto.image ?? null,
+            commissionRate: dto.commissionRate ?? null,
             status: dto.active === false ? "INACTIVE" : "ACTIVE",
           },
           include: COUNT,
@@ -82,7 +86,12 @@ export class SACategoriesService {
       data.parentId = dto.parentId || null;
     }
     if (dto.image !== undefined) data.image = dto.image;
-    if (Object.keys(data).length === 0) throw new BadRequestException("Nothing to change");
+    const currentRate = existing.commissionRate === null ? null : Number(existing.commissionRate);
+    if (dto.commissionRate !== undefined && dto.commissionRate !== currentRate) {
+      this.assertCanSetCommission(ctx);
+      data.commissionRate = dto.commissionRate;
+    }
+    if (Object.keys(data).length === 0 && dto.commissionRate === undefined) throw new BadRequestException("Nothing to change");
 
     try {
       return await this.db.$transaction(async (tx) => {
@@ -117,6 +126,13 @@ export class SACategoriesService {
       await this.audit.record({ action: "category.delete", entityType: "Category", entityId: id, before: { name: existing.name } }, ctx, tx);
     });
     return { id };
+  }
+
+  /** Rates are money settings, so managing categories alone isn't enough. */
+  private assertCanSetCommission(ctx: AuditContext) {
+    if (!roleHasPermission(ctx.actorRole, PERMISSIONS.settingsManage)) {
+      throw new ForbiddenException("You don't have permission to change commission rates");
+    }
   }
 
   /** Two levels only: a parent must be top level, and a category with children stays there. */

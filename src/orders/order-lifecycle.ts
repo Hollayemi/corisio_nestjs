@@ -2,6 +2,7 @@ import { randomInt } from "crypto";
 import { Prisma } from "../generated/prisma/client.js";
 import { advanceTimeline, closeTimeline, markPaymentConfirmed, readTimeline } from "./order-timeline.js";
 import type { LedgerService } from "../finance/ledger.service.js";
+import { reconcileStockStatus } from "../products/stock-status.js";
 
 /**
  * Every change that must not happen twice (payment, cancellation, delivery) goes through here.
@@ -114,6 +115,8 @@ export async function cancelLockedOrder(tx: Tx, order: LockedOrder, reason: stri
       data: { storeId: order.storeId, productId: item.productId, delta: item.quantity, reason: movementReason, reference: order.id },
     });
   }
+
+  await reconcileStockStatus(tx, items.map((i) => i.productId));
 
   const successful = order.payments.filter((p) => p.status === "SUCCESS");
   if (successful.length) {
