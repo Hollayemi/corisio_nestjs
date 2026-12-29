@@ -17,8 +17,8 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
   // Brand constants
   private readonly BRAND_GREEN = "#0b5a0e";
   private readonly BRAND_AMBER = "#f79a0b";
-  private readonly SUPPORT_EMAIL = "support@luxol.ng";
-  private readonly SITE_URL = "https://luxol.ng";
+  private readonly SUPPORT_EMAIL = "support@corisio.com";
+  private readonly SITE_URL = "https://corisio.com";
 
   private readonly fromAddress: string;
   private readonly fromName: string;
@@ -35,8 +35,8 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
     this.fromAddress = from ?? user ?? "";
     this.fromName = name;
     this.logoUrl =
-      this.config.get<string>("LUXOL_LOGO_URL") ??
-      "https://luxol.ng/logo.png"; // self-hosted is best
+      this.config.get<string>("CORISIO_LOGO_URL") ??
+      "https://corisio.com/logo.png"; // self-hosted is best
 
     if (user && pass && from) {
       this.transporter = nodemailer.createTransport({
@@ -72,8 +72,8 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
     }
 
     const from = `"${this.fromName}" <${this.fromAddress}>`;
-    const subject = payload.subject ?? "Luxol Market";
-    const messageId = `<${Date.now()}.${Math.random().toString(36).slice(2)}@luxol.ng>`;
+    const subject = payload.subject ?? "Corisio Market";
+    const messageId = `<${Date.now()}.${Math.random().toString(36).slice(2)}@corisio.com>`;
 
     this.logger.debug(`Sending email to ${payload.to} — ${subject}`);
 
@@ -81,15 +81,15 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
       const info = await this.transporter.sendMail({
         from,
         to: payload.to,
-        replyTo: `"Luxol Support" <${this.SUPPORT_EMAIL}>`,
+        replyTo: `"Corisio Support" <${this.SUPPORT_EMAIL}>`,
         subject,
         text: this.toPlainText(payload),
         html: this.toHtml(payload),
         headers: {
           // Helps Gmail recognize this as transactional
-          "X-Entity-Ref-ID": (payload.metadata?.type as string) ?? "luxol-tx",
+          "X-Entity-Ref-ID": (payload.metadata?.type as string) ?? "corisio-tx",
           // Required by Gmail/Yahoo bulk sender rules (2024+)
-          "List-Unsubscribe": `<mailto:unsubscribe@luxol.ng?subject=unsubscribe>, <${this.SITE_URL}/unsubscribe>`,
+          "List-Unsubscribe": `<mailto:unsubscribe@corisio.com?subject=unsubscribe>, <${this.SITE_URL}/unsubscribe>`,
           "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
           // Distinguishes transactional from bulk
           Precedence: "transactional",
@@ -105,9 +105,6 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
     }
   }
 
-  // ─────────────────────────────────────────────────────────────
-  // PLAIN TEXT — Gmail compares this to HTML; keep them aligned
-  // ─────────────────────────────────────────────────────────────
   private toPlainText(payload: SendPayload): string {
     const lines: string[] = [];
     if (payload.subject) lines.push(payload.subject.toUpperCase(), "");
@@ -120,7 +117,7 @@ export class EmailZohoAdapter implements NotificationChannelAdapter {
     lines.push(
       "",
       "—",
-      "Luxol Market — fresh meat, groceries & livestock, delivered.",
+      "Corisio Market — fresh meat, groceries & livestock, delivered.",
       `Support: ${this.SUPPORT_EMAIL}`,
       `Unsubscribe: ${this.SITE_URL}/unsubscribe`,
     );
