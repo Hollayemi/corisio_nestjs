@@ -10,7 +10,7 @@ import request from "supertest";
 import { AppModule } from "../src/app.module.js";
 import { OrderAlertsService } from "../src/order-alerts/order-alerts.service.js";
 import { DatabaseService } from "../src/database/database.service.js";
-import { EmailZohoAdapter } from "../src/notification/channels/email-zoho.adapter.js";
+import { EmailSender } from "../src/notification/email/email-sender.js";
 
 const PASSWORD = "Passw0rd!";
 const PROXY_SECRET = "e2e-proxy-secret-e2e-proxy-secret";
@@ -57,7 +57,7 @@ beforeAll(async () => {
   process.env.FRONTEND_URL = "http://localhost:4000";
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
-    .overrideProvider(EmailZohoAdapter)
+    .overrideProvider(EmailSender)
     .useValue({
       kind: "EMAIL",
       isConfigured: () => true,

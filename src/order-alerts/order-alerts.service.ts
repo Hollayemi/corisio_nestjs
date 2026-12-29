@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import type { Role, StoreMemberRole } from "../generated/prisma/client.js";
 import { DatabaseService } from "../database/database.service.js";
 import { NotificationsService, type NotifyInput } from "../notification/notifications.service.js";
+import { availableStock } from "../products/stock-status.js";
 import { renderWhatsapp, type WhatsappMessage } from "../notification/channels/whatsapp-templates.js";
 
 const ORDER_INCLUDE = {
@@ -37,10 +38,58 @@ export class OrderAlertsService {
     });
   }
 
+  /**
+   * Tells the store when `taken` units leaving pushed a product to its reorder level, or to
+   * nothing. Once per crossing, so a low item doesn't email on every sale.
+   */
+  stockDropped(lines: { productId: string; taken: number }[]) {
+    return this.safely(async () => {
+      const taken = new Map<string, number>();
+      for (const l of lines) taken.set(l.productId, (taken.get(l.productId) ?? 0) + l.taken);
+      const products = await this.db.product.findMany({
+        where: { id: { in: [...taken.keys()] } },
+        select: {
+          id: true, name: true, storeId: true, stock: true, reorderLevel: true,
+          variantOption: true, variants: { select: { stock: true } },
+        },
+      });
+      const base = (this.config.get<string>("FRONTEND_URL") ?? "").replace(/\/+$/, "");
+      for (const p of products) {
+        const left = availableStock(p);
+        const out = left <= 0;
+        if (!out && !(left <= p.reorderLevel && left + taken.get(p.id)! > p.reorderLevel)) continue;
+        const members = await this.db.storeMember.findMany({
+          where: {
+            storeId: p.storeId,
+            status: "ACTIVE",
+            role: { in: ["OWNER", "OPERATIONS_MANAGER", "INVENTORY_MANAGER"] },
+          },
+          select: { userId: true },
+        });
+        for (const m of members) {
+          await this.send({
+            userId: m.userId,
+            channels: ["EMAIL"],
+            link: "/dashboard/inventory",
+            url: `${base}/dashboard/inventory`,
+            subject: `${out ? "Out of stock" : "Low stock"}: ${p.name}`,
+            body: out
+              ? `"${p.name}" has sold out and is hidden from shoppers. Open your inventory to restock it, or choose what to do with it.`
+              : `"${p.name}" is running low (${left} left, reorder level ${p.reorderLevel}). Consider restocking soon.`,
+            metadata: { prefKey: out ? "inventory.out_of_stock" : "inventory.low_stock", productId: p.id },
+          });
+        }
+      }
+    });
+  }
+
   /** Payment confirmed: the store, the customer and the picker all hear about it. */
   orderPaid(orderId: string) {
     return this.safely(async () => {
       const o = await this.load(orderId);
+      // Stock was held at checkout; now that it is paid for, it has really gone
+      const items = await this.db.orderItem.findMany({ where: { orderId }, select: { productId: true, quantity: true } });
+      await this.stockDropped(items.map((i) => ({ productId: i.productId, taken: i.quantity })));
       const total = `NGN ${Number(o.total).toLocaleString("en-NG")}`;
       const collection = o.deliveryType === "DELIVERY" ? "Delivery" : o.pickerName ? `Pickup by ${o.pickerName}` : "Pickup";
 

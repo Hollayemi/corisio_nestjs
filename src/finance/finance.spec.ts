@@ -1,6 +1,12 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { detectFile } from "../verification/file-signature.util.js";
-import { calculateCommission, commissionBasis, effectiveCommissionPercent } from "./commission.js";
+import {
+  calculateCommission,
+  calculateOrderCommission,
+  commissionBasis,
+  effectiveCommissionPercent,
+  lineCommissionPercent,
+} from "./commission.js";
 import { decryptSecret, encryptSecret, maskAccount } from "./crypto.util.js";
 import { RateLimiter } from "./rate-limit.util.js";
 
@@ -81,5 +87,31 @@ describe("uploaded file detection", () => {
     expect(detectFile(Buffer.from("MZ executable pretending to be a pdf....."))).toBeNull();
     expect(detectFile(Buffer.from("<svg onload=alert(1)></svg> padding padding"))).toBeNull();
     expect(detectFile(Buffer.from("tiny"))).toBeNull();
+  });
+});
+
+describe("commission by category", () => {
+  const d = (n: number) => new Prisma.Decimal(n);
+
+  it("takes the store override, then sub-category, parent and platform rates", () => {
+    const rate = (store: number | null, category: number | null, parent: number | null) =>
+      lineCommissionPercent(
+        { store: store === null ? null : d(store), category: category === null ? null : d(category), parent: parent === null ? null : d(parent) },
+        10,
+      ).toNumber();
+    expect(rate(2, 5, 7)).toBe(2);
+    expect(rate(null, 5, 7)).toBe(5);
+    expect(rate(null, null, 7)).toBe(7);
+    expect(rate(null, null, null)).toBe(10);
+    expect(rate(null, 0, 7)).toBe(0);
+  });
+
+  it("charges each line at its own rate, after that line's discount", () => {
+    const result = calculateOrderCommission([
+      { lineTotal: 1000, discount: 200, rate: d(10) }, // 80
+      { lineTotal: 2000, discount: 0, rate: d(2.5) }, // 50
+    ]);
+    expect(result.amount.toString()).toBe("130");
+    expect(result.rate.toString()).toBe("4.64"); // 130 of 2800
   });
 });

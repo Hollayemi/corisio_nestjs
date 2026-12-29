@@ -30,7 +30,7 @@ import {
 import { detectDevice } from "../common/utils/device.util.js";
 import { NotificationsService } from "../notification/notifications.service.js";
 import { serializeUserProfile, UserRow } from "../users/users.serializer.js";
-import { EmailZohoAdapter } from "../notification/channels/email-zoho.adapter.js";
+import { EmailSender } from "../notification/email/email-sender.js";
 
 const googleClient = new OAuth2Client(process.env.AUTH_GOOGLE_ID);
 
@@ -50,7 +50,7 @@ export class AuthService {
     private db: DatabaseService,
     private jwt: JwtService,
     private notifications: NotificationsService,
-    private email: EmailZohoAdapter,
+    private email: EmailSender,
   ) { }
 
   // ─────────────────────────────────────────────
@@ -169,18 +169,18 @@ export class AuthService {
 
     // Email verification token
     const token = randomBytes(32).toString("hex");
-    const expiresAt = new Date(Date.now() + 1000 * 60 * 60); // 1 hour
+    const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24); // 24 hours, as the email says
 
     await this.db.passwordResetToken.create({
       data: { userId: user.id, token, expiresAt, purpose: TokenPurpose.EMAIL_VERIFY },
     });
 
-    await this.notifications.notifyTemplate("AUTH_WELCOME", {
+    this.notifications.notifyTemplateInBackground("AUTH_WELCOME", {
       userId: user.id,
       context: { firstName: user.name.split(" ")[0] },
     });
 
-    await this.notifications.notifyTemplate("AUTH_EMAIL_VERIFICATION", {
+    this.notifications.notifyTemplateInBackground("AUTH_EMAIL_VERIFICATION", {
       userId: user.id,
       context: {
         firstName: user.name.split(" ")[0],
@@ -372,7 +372,7 @@ export class AuthService {
       },
     });
 
-    await this.notifications.notifyTemplate("AUTH_NEW_DEVICE_LOGIN", {
+    this.notifications.notifyTemplateInBackground("AUTH_NEW_DEVICE_LOGIN", {
       userId: user.id,
       context: {
         firstName: user.name.split(" ")[0],
@@ -809,7 +809,7 @@ export class AuthService {
       data: { userId: user.id, token, expiresAt, purpose: TokenPurpose.PASSWORD_RESET },
     });
 
-    await this.notifications.notifyTemplate("AUTH_PASSWORD_RESET", {
+    this.notifications.notifyTemplateInBackground("AUTH_PASSWORD_RESET", {
       userId: user.id,
       context: {
         firstName: user.name.split(" ")[0],

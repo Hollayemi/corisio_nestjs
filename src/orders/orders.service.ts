@@ -29,7 +29,8 @@ import { OrderExpiryService } from "./order-expiry.service.js";
 import { cancelLockedOrder, holdExpiry, lockOrder, type PromoUsage } from "./order-lifecycle.js";
 import { Prisma, PromotionStatus } from "../generated/prisma/client.js";
 import { nextOrderNumber } from "../common/utils/code.util.js";
-import { calculateCommission, effectiveCommissionPercent } from "../finance/commission.js";
+import { reconcileStockStatus } from "../products/stock-status.js";
+import { calculateOrderCommission, lineCommissionPercent, platformCommissionPercent } from "../finance/commission.js";
 import { buildTimeline, canRate, markRated } from "./order-timeline.js";
 
 @Injectable()
@@ -103,7 +104,10 @@ export class OrdersService {
     const productIds = [...new Set(dto.items.map((i) => i.productId))];
     const products = await this.db.product.findMany({
       where: { id: { in: productIds }, storeId },
-      include: { variants: true, category: { select: { parentId: true } } },
+      include: {
+        variants: true,
+        category: { select: { parentId: true, commissionRate: true, parent: { select: { commissionRate: true } } } },
+      },
     });
     const byId = new Map(products.map((p) => [p.id, p]));
 
@@ -319,12 +323,24 @@ export class OrdersService {
     const FLAT_DELIVERY = Number(this.config.get("DELIVERY_FEE") ?? 2500);
 
     // Corisio's commission is worked out now and stored on the order, so later rate changes
-    // never rewrite what this order was charged.
-    const commission = calculateCommission(
-      subtotal,
-      roundedDiscount,
-      await effectiveCommissionPercent(this.db, store),
-    );
+    // never rewrite what this order was charged. Each line has its category's rate, so the
+    // coupon is shared between the lines it covers to know what each one really sold for.
+    const platformPercent = await platformCommissionPercent(this.db);
+    const coveredTotal = [...couponCoversLines].reduce((sum, i) => sum + Number(lineItems[i].lineTotal), 0);
+    const commissionLines = lineItems.map((li, i) => {
+      const category = byId.get(li.productId)!.category;
+      return {
+        lineTotal: li.lineTotal,
+        discount: couponCoversLines.has(i)
+          ? coveredTotal > 0 ? (couponDiscount * Number(li.lineTotal)) / coveredTotal : 0
+          : (lineAuto[i]?.discount ?? 0),
+        rate: lineCommissionPercent(
+          { store: store.commissionRate, category: category.commissionRate, parent: category.parent?.commissionRate },
+          platformPercent,
+        ),
+      };
+    });
+    const commission = calculateOrderCommission(commissionLines);
 
     // A store pays for the delivery it gives away, so the order has to cover it. Otherwise
     // the dispatch company would be paid money that nobody paid in.
@@ -380,7 +396,12 @@ export class OrdersService {
           contactEmail: user.email,
           deliveryAddress: deliveryAddressText || null,
           timeline: buildTimeline() as unknown as Prisma.InputJsonValue,
-          items: { create: lineItems.map(({ categoryId, categoryParentId, ...rest }) => rest) },
+          items: {
+            create: lineItems.map(({ categoryId, categoryParentId, ...rest }, i) => ({
+              ...rest,
+              commissionRate: commissionLines[i].rate,
+            })),
+          },
         },
         include: {
           items: true,
@@ -413,6 +434,8 @@ export class OrdersService {
           },
         });
       }
+
+      await reconcileStockStatus(tx, sorted.map((l) => l.productId));
 
       // Increment usedCount / aggregates on every promo that actually applied
       const promosUsed = new Map<string, number>();

@@ -10,7 +10,7 @@ import {
     NotificationChannelKind,
     SendPayload,
 } from "./channels/channel.interface.js";
-import { EmailZohoAdapter } from "./channels/email-zoho.adapter.js";
+import { EmailSender } from "./email/email-sender.js";
 import { SmsTermiiAdapter } from "./channels/sms-termii.adapter.js";
 import { WebPushAdapter } from "./channels/webpush.adapter.js";
 import { WhatsappCloudAdapter } from "./channels/whatsapp-cloud.adapter.js";
@@ -61,7 +61,7 @@ export class NotificationsService {
 
     constructor(
         private db: DatabaseService,
-        private email: EmailZohoAdapter,
+        private email: EmailSender,
         private sms: SmsTermiiAdapter,
         private webpush: WebPushAdapter,
         whatsapp: WhatsappCloudAdapter,
@@ -229,6 +229,16 @@ export class NotificationsService {
         });
     }
 
+
+    /**
+     * Sends after the response, for messages the request doesn't depend on. A slow or
+     * broken mail server must not delay or fail what the person just did.
+     */
+    notifyTemplateInBackground<K extends NotificationTemplateKey>(key: K, opts: NotifyTemplateOptions<K>): void {
+        void this.notifyTemplate(key, opts).catch((err) =>
+            this.logger.error(`Notification ${key} failed: ${(err as Error).message}`),
+        );
+    }
 
     /** Puts a message under each person's bell, and pushes it to their devices. */
     async bell(userIds: string[], message: Omit<NotifyInput, "userId" | "channels">) {

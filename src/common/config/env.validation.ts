@@ -15,10 +15,17 @@ export function validateEnv(env: Record<string, unknown>): Record<string, unknow
       "CLOUDINARY_CLOUD_NAME",
       "CLOUDINARY_API_KEY",
       "CLOUDINARY_API_SECRET",
-      "ZOHO_SMTP_USER",
-      "ZOHO_SMTP_PASS",
-      "ZOHO_FROM",
     );
+  }
+  const email = get("EMAIL_PROVIDER").toLowerCase() || "zoho";
+  if (email !== "zoho" && email !== "brevo") {
+    problems.push('EMAIL_PROVIDER must be "zoho" or "brevo"');
+  } else if (production && email === "brevo") {
+    required.push("BREVO_API_KEY", "BREVO_FROM");
+  } else if (production) {
+    // Zoho sends over its API with a key, or over SMTP with a user and password
+    required.push("ZOHO_FROM");
+    if (!get("ZOHO_API_KEY")) required.push("ZOHO_SMTP_USER", "ZOHO_SMTP_PASS");
   }
   for (const key of required) if (!get(key)) problems.push(`${key} is missing`);
 

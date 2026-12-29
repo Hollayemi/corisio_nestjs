@@ -5,7 +5,9 @@ import request from "supertest";
 import { AppModule } from "../src/app.module.js";
 import { CloudinaryService } from "../src/cloudinary/cloudinary.js";
 import { DatabaseService } from "../src/database/database.service.js";
-import { EmailZohoAdapter } from "../src/notification/channels/email-zoho.adapter.js";
+import { EmailSender } from "../src/notification/email/email-sender.js";
+import { PaystackService } from "../src/payments/paystack.service.js";
+import { OrderAlertsService } from "../src/order-alerts/order-alerts.service.js";
 
 const run = Date.now().toString(36);
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
@@ -21,7 +23,14 @@ beforeAll(async () => {
   const module = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(CloudinaryService)
     .useValue({ upload: async () => "https://img.test/a.png", uploadMany: async (f: unknown[]) => f.map(() => "https://img.test/a.png") })
-    .overrideProvider(EmailZohoAdapter)
+    .overrideProvider(PaystackService)
+    .useValue({
+      verify: async () => {
+        throw Object.assign(new Error("no such transaction"), { isAxiosError: true, response: { status: 404 } });
+      },
+      initialize: async (p: { reference: string }) => ({ authorizationUrl: "https://pay.test", accessCode: "a", reference: p.reference }),
+    })
+    .overrideProvider(EmailSender)
     .useValue({ isConfigured: () => false, send: async () => ({ ok: true }) })
     .compile();
   app = module.createNestApplication<NestExpressApplication>();
@@ -109,5 +118,106 @@ describe("store products", () => {
   it("lets two products share a name", async () => {
     await create("Same name", childId).expect(201);
     await create("Same name", childId).expect(201);
+  });
+});
+
+describe("commission, selling out and bulk import", () => {
+  let n = 0;
+  const csv = (text: string, dryRun = false, extra: Record<string, string> = {}) => {
+    let r = api("post", "/admin/inventory/import").field("dryRun", String(dryRun));
+    for (const [k, v] of Object.entries(extra)) r = r.field(k, v);
+    return r.attach("file", Buffer.from(text), "stock.csv");
+  };
+  const product = async (stock: number, categoryId = childId) => {
+    const res = await create(`Stocked ${run} ${++n}`, categoryId).expect(201);
+    const id = res.body.data.id as string;
+    await db.product.update({ where: { id }, data: { stock, status: "ACTIVE" } });
+    return id;
+  };
+  const buy = (productId: string, quantity: number) =>
+    api("post", "/orders").send({ storeId, items: [{ productId, quantity }], phone: "08012345678", deliveryMethod: "PICKUP" });
+
+  beforeAll(async () => {
+    await db.store.update({ where: { id: storeId }, data: { status: "ACTIVE", commissionRate: null } });
+  });
+
+  it("charges each line at its category's rate unless the store has its own", async () => {
+    await db.category.update({ where: { id: parentId }, data: { commissionRate: 8 } });
+    const other = await db.category.create({ data: { name: `Grain ${run}`, slug: `grain-${run}`, commissionRate: 2 } });
+    const meat = await product(10);
+    const grain = await product(10, other.id);
+
+    const res = await api("post", "/orders")
+      .send({ storeId, items: [{ productId: meat, quantity: 1 }, { productId: grain, quantity: 1 }], phone: "08012345678", deliveryMethod: "PICKUP" })
+      .expect(201);
+    const order = await db.order.findUniqueOrThrow({ where: { id: res.body.data.id }, include: { items: true } });
+    expect(order.items.map((i) => Number(i.commissionRate)).sort()).toEqual([2, 8]);
+    expect(Number(order.commissionRate)).toBe(5);
+    expect(Number(order.commissionAmount)).toBeCloseTo(Number(order.subtotal) * 0.05, 2);
+
+    await db.store.update({ where: { id: storeId }, data: { commissionRate: 1 } });
+    const again = await buy(meat, 1).expect(201);
+    expect(Number((await db.order.findUniqueOrThrow({ where: { id: again.body.data.id } })).commissionRate)).toBe(1);
+  });
+
+  it("parks a sold-out product as Unconfirmed until the store decides", async () => {
+    const id = await product(2);
+    await buy(id, 2).expect(201);
+    const row = () => db.product.findUniqueOrThrow({ where: { id } });
+    expect((await row()).status).toBe("UNCONFIRMED");
+    await api("get", `/catalog/products/${(await row()).slug}`).expect(404);
+
+    await app.get(OrderAlertsService).stockDropped([{ productId: id, taken: 2 }]);
+    const bell = await db.notification.findFirst({
+      where: { channel: "IN_APP", subject: { startsWith: "Out of stock" }, metadata: { path: ["productId"], equals: id } },
+    });
+    expect(bell).not.toBeNull();
+
+    await api("patch", `/admin/inventory/${id}`).field("status", "UNCONFIRMED").expect(200);
+    await api("post", `/admin/inventory/${id}/stock`).send({ delta: 1.5, reason: "restock" }).expect(400);
+    const restocked = await api("post", `/admin/inventory/${id}/stock`).send({ delta: 5, reason: "restock" }).expect(201);
+    expect(restocked.body.data).toMatchObject({ stock: 5, status: "ACTIVE" });
+    await api("patch", `/admin/inventory/${id}`).field("status", "UNCONFIRMED").expect(400);
+  });
+
+  it("goes back on sale when the unpaid order that emptied it is replaced", async () => {
+    const id = await product(1);
+    await buy(id, 1).expect(201);
+    await db.order.updateMany({ where: { storeId, status: "PENDING" }, data: { placedAt: new Date(Date.now() - 120_000) } });
+    const other = await product(5);
+    await buy(other, 1).expect(201);
+    expect(await db.product.findUniqueOrThrow({ where: { id } })).toMatchObject({ stock: 1, status: "ACTIVE" });
+  });
+
+  const header = "Name,Category,Subcategory,Price,Qty,SKU,Image URL\n";
+
+  it("previews an import without saving, then creates and updates by SKU", async () => {
+    const file =
+      header +
+      `Goat leg ${run},Meat ${run},Beef ${run},"₦1,500",10,GOAT-${run},https://example.com/g.jpg\n` +
+      `Ox tail ${run},,Beef ${run},900,0,,\n` +
+      `Broken ${run},Meat ${run},,abc,1.5,,\n`;
+    const before = await db.product.count({ where: { storeId } });
+    const preview = await csv(file, true).expect(201);
+    expect(preview.body.data).toMatchObject({ total: 3, toCreate: 2, toUpdate: 0, drafts: 1 });
+    expect(preview.body.data.errors).toHaveLength(1);
+    expect(preview.body.data.errors[0]).toMatchObject({ row: 4 });
+    expect(await db.product.count({ where: { storeId } })).toBe(before);
+
+    await csv(file).expect(201);
+    const goat = await db.product.findFirstOrThrow({ where: { storeId, sku: `GOAT-${run}` } });
+    expect(goat).toMatchObject({ stock: 10, status: "ACTIVE", categoryId: childId });
+    expect(Number(goat.unitPrice)).toBe(1500);
+    expect((await db.product.findFirstOrThrow({ where: { storeId, name: `Ox tail ${run}` } })).status).toBe("DRAFT");
+
+    await csv(`sku,stock\nGOAT-${run},0\n`).expect(201);
+    expect(await db.product.findUniqueOrThrow({ where: { id: goat.id } })).toMatchObject({
+      name: `Goat leg ${run}`, stock: 0, status: "UNCONFIRMED",
+    });
+  });
+
+  it("refuses files it can't read", async () => {
+    await api("post", "/admin/inventory/import").attach("file", Buffer.from("x"), "stock.pdf").expect(400);
+    await csv("price\n5\n").expect(400);
   });
 });

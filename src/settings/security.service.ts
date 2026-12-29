@@ -6,7 +6,7 @@ import {
 } from "@nestjs/common";
 import * as bcrypt from "bcrypt";
 import { DatabaseService } from "../database/database.service.js";
-import { EmailZohoAdapter } from "../notification/channels/email-zoho.adapter.js";
+import { EmailSender } from "../notification/email/email-sender.js";
 import { ChangeAdminPasswordDto } from "./dto/change-password.dto.js";
 import { SetTwoFactorDto } from "./dto/set-two-factor.dto.js";
 import { ListLoginActivityDto } from "./dto/list-login-activity.dto.js";
@@ -20,7 +20,7 @@ import {
 export class SecurityService {
   constructor(
     private db: DatabaseService,
-    private email: EmailZohoAdapter,
+    private email: EmailSender,
   ) {}
 
   async get(userId: string) {

@@ -9,7 +9,7 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import type { StoreMemberRole } from "../generated/prisma/enums.js";
-import { EmailZohoAdapter } from "../notification/channels/email-zoho.adapter.js";
+import { EmailSender } from "../notification/email/email-sender.js";
 import { randomBytes } from "crypto";
 import { InviteAdminUserDto } from "./dto/invite-admin.dto.js";
 import { UpdateTeamStatusDto } from "./dto/update-team-status.dto.js";
@@ -30,7 +30,7 @@ function assertCanActOn(actor: StoreMemberRole, target: StoreMemberRole | null) 
 export class TeamService {
   constructor(
     private db: DatabaseService,
-    private email: EmailZohoAdapter,
+    private email: EmailSender,
   ) {}
 
   /** The raw token only ever leaves the server inside this email. */
